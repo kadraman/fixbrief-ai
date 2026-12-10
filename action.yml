@@ -413,24 +413,24 @@ runs:
         if [ "$JOB_STATUS" = "success" ]; then
           body="$(
             cat <<EOF
-<!-- fixbrief-ai-progress -->
-## FixBrief AI review complete
+        <!-- fixbrief-ai-progress -->
+        ## FixBrief AI review complete
 
-The review finished. See the review above and the workflow run for details.
+        The review finished. See the review above and the workflow run for details.
 
-[View workflow run]($RUN_URL)
-EOF
+        [View workflow run]($RUN_URL)
+        EOF
           )"
         else
           body="$(
             cat <<EOF
-<!-- fixbrief-ai-progress -->
-## FixBrief AI review failed
+        <!-- fixbrief-ai-progress -->
+        ## FixBrief AI review failed
 
-The review workflow finished with status \`$JOB_STATUS\`. Check the logs for details.
+        The review workflow finished with status \`$JOB_STATUS\`. Check the logs for details.
 
-[View workflow run]($RUN_URL)
-EOF
+        [View workflow run]($RUN_URL)
+        EOF
           )"
         fi
         gh api --method PATCH "repos/$REPO/issues/comments/$id" -f body="$body" >/dev/null \
