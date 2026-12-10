@@ -145,6 +145,21 @@ runs:
         fi
         bash "$ACTION_PATH/scripts/compute-diffs.sh"
 
+    - name: Show review progress
+      if: inputs.post-comment == 'true' && github.event.pull_request
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        OUT_DIR: ${{ runner.temp }}/fixbrief-ai
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        # Progress visibility must never prevent the actual review from running.
+        bash "$ACTION_PATH/scripts/progress-comment.sh" || echo "::warning::Could not create the review progress comment."
+
     - name: Set up Node.js for the TypeScript renderer
       uses: actions/setup-node@v4
       with:
@@ -171,6 +186,10 @@ runs:
         MAX_INLINE_COMMENTS: ${{ inputs.max-inline-comments }}
         FIX_BRIEF: ${{ inputs.fix-brief }}
         ANCHOR_DIFF_FILE: ${{ runner.temp }}/fixbrief-ai/anchor.diff
+        GH_TOKEN: ${{ inputs.github-token }}
+        FIXBRIEF_PROGRESS_COMMENT_FILE: ${{ runner.temp }}/fixbrief-ai/progress-comment-id
+        GITHUB_API_URL: ${{ github.api_url }}
+        GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         CONTEXT_CHARS: ${{ inputs.context-chars }}
         CONTEXT_DEFINITIONS: ${{ inputs.context-definitions }}
         DEFINITION_LINES: ${{ inputs.definition-lines }}
@@ -375,3 +394,44 @@ runs:
           ${{ runner.temp }}/fixbrief-ai/scope.txt
         retention-days: 7
         if-no-files-found: ignore
+
+    - name: Finish review progress
+      if: always() && inputs.post-comment == 'true' && github.event.pull_request
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        OUT_DIR: ${{ runner.temp }}/fixbrief-ai
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        ACTION_PATH: ${{ github.action_path }}
+        JOB_STATUS: ${{ job.status }}
+      run: |
+        set -euo pipefail
+        id="$(cat "$OUT_DIR/progress-comment-id" 2>/dev/null || true)"
+        if [ -z "$id" ]; then exit 0; fi
+        if [ "$JOB_STATUS" = "success" ]; then
+          body="$(
+            cat <<EOF
+<!-- fixbrief-ai-progress -->
+## FixBrief AI review complete
+
+The review finished. See the review above and the workflow run for details.
+
+[View workflow run]($RUN_URL)
+EOF
+          )"
+        else
+          body="$(
+            cat <<EOF
+<!-- fixbrief-ai-progress -->
+## FixBrief AI review failed
+
+The review workflow finished with status \`$JOB_STATUS\`. Check the logs for details.
+
+[View workflow run]($RUN_URL)
+EOF
+          )"
+        fi
+        gh api --method PATCH "repos/$REPO/issues/comments/$id" -f body="$body" >/dev/null \
+          || echo "::warning::Could not finish the review progress comment."

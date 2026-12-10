@@ -15,6 +15,7 @@ import {
 import { clusterRuns, scoreFinding } from "./confidence.ts";
 import { contextOptionsFromEnv, createContextBuilder, type ContextBuilder } from "./context.ts";
 import { isDropped, mergeRefute, refuteContextForFinding, refuteEnabled, refuteFindings } from "./refute.ts";
+import { ProgressReporter } from "./progress.ts";
 
 const VERSION = "1.0.0";
 const DEFAULT_BASE: Record<string, string> = {
@@ -363,7 +364,10 @@ async function reviewOneBatch(
   }
 }
 
-async function reviewBatches(config: LlmConfig, ctx: Context, batches: Piece[][], workers: number): Promise<Outcome[]> {
+async function reviewBatches(
+  config: LlmConfig, ctx: Context, batches: Piece[][], workers: number,
+  onBatchComplete?: () => void,
+): Promise<Outcome[]> {
   const slots: Outcome[][] = new Array(batches.length);
   let next = 0;
   const runWorker = async () => {
@@ -373,6 +377,7 @@ async function reviewBatches(config: LlmConfig, ctx: Context, batches: Piece[][]
       slots[position] = await reviewOneBatch(
         config, ctx, batches[position], position + 1, batches.length, 0,
       );
+      onBatchComplete?.();
     }
   };
   await Promise.all(Array.from({ length: Math.max(1, workers) }, runWorker));
@@ -567,11 +572,26 @@ async function main(): Promise<number> {
       : `extra runs use temperature ${consistencyTemperature}`;
     console.log(`Consistency runs: ${runCount} (${sampling}); agreement adjusts confidence, and one-off medium findings stay out of the fix brief.`);
   }
+  const progressId = env("FIXBRIEF_PROGRESS_COMMENT_ID")
+    || (env("FIXBRIEF_PROGRESS_COMMENT_FILE") && existsSync(env("FIXBRIEF_PROGRESS_COMMENT_FILE"))
+      ? readFileSync(env("FIXBRIEF_PROGRESS_COMMENT_FILE"), "utf8").trim() : "");
+  const progress = new ProgressReporter({
+    id: progressId, repo: ctx.repo, pr: ctx.pr, token: env("GH_TOKEN"),
+    apiUrl: env("GITHUB_API_URL"), runUrl: env("GITHUB_RUN_URL"),
+    totalBatches: batches.length, runs: runCount,
+  });
+  progress.update(
+    `Starting ${batches.length * runCount} review batches across ${runCount} consistency run(s). `
+    + "The final review will be posted when analysis finishes.",
+  );
   const runOutcomes: Outcome[][] = [];
   for (let run = 0; run < runCount; run++) {
     const runConfig = run === 0 ? config : withTemperature(config, consistencyTemperature);
-    runOutcomes.push(await reviewBatches(runConfig, ctx, batches, workers));
+    runOutcomes.push(await reviewBatches(runConfig, ctx, batches, workers, () => progress.batchComplete(run + 1)));
   }
+  await progress.flush();
+  progress.update("Review batches complete. Analysing findings and preparing the final review.");
+  await progress.flush();
   const outcomes = runOutcomes[0];
   const failed = outcomes.filter((o) => !o.ok);
   if (failed.length === outcomes.length) {

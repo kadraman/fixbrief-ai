@@ -3,6 +3,7 @@
 AI-powered pull request review for GitHub that works with **any model** (OpenAI, Claude, DeepSeek, OpenRouter, Ollama, anything OpenAI-compatible), **doesn't truncate large PRs**, and writes a **fix brief**: a markdown prompt you can hand to an AI coding assistant to apply the fixes.
 
 - **Large PRs:** the diff is split per file (and per hunk for huge files), reviewed in batches, then merged into one review. Skipped files and failed batches are summarised with a collapsible file list in the comment, never silently dropped.
+- **Visible progress:** the GitHub Action keeps one marked PR comment updated while batches and consistency runs are processing, then replaces it with the workflow result.
 - **Structured findings:** the model returns canonical Findings (with categories you can allowlist), which FixBrief AI renders into Copilot-style overview, inline comments and suggestions.
 - **Any provider:** two protocols cover nearly everything: `openai` (OpenAI-compatible) and `anthropic`.
 - **Fix brief:** creates a `fix-brief.md` that lists each actionable finding with file, problem, suggested fix and a "done when" check, plus rules that tell the assistant to verify each finding before changing anything.
