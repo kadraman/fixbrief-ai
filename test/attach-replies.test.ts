@@ -41,8 +41,10 @@ test("matchCommentIds accepts legacy reviewbrief markers", () => {
 
 test("reportBackItem replies once on a thread and does not invent a pull request comment", () => {
   const withId = reportBackItem(targets.targets[0], 1001, "owner/name", "42");
-  assert.match(withId.command, /in_reply_to_id == 1001/);
+  assert.match(withId.command, /pulls\/42\/comments/);
   assert.match(withId.command, /--paginate --slurp/);
+  assert.doesNotMatch(withId.command, /--slurp[^`\n]*--jq|--jq[^`\n]*--slurp/);
+  assert.match(withId.command, /grep -F -q "\$MARKER"/);
   assert.match(withId.command, /could not read replies for review comment 1001; not posting/);
   assert.match(withId.command, /\/comments\/1001\/replies/);
   assert.match(withId.command, /Null check/);
