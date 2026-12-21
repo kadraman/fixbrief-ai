@@ -200,16 +200,30 @@ if [ "$POST" -eq 1 ]; then
     echo "Fix brief gist: $BRIEF_URL"
   fi
 
-  # Publish the single PR comment (overview + checklist + fix-brief link), then
-  # submit the review with its inline threads and no summary body.
+  # Publish the single PR comment (cumulative overview + checklist + fix-brief
+  # link), then submit the review with its inline threads and a one-line pointer
+  # to that comment.
   PAYLOAD="$OUT/deduped-payload.json"
   [ -f "$PAYLOAD" ] || PAYLOAD="$OUT/review-payload.json"
   COMMENT_ID_FILE="$OUT/pr-comment-id"
   if [ ! -f "$COMMENT_ID_FILE" ]; then COMMENT_ID_FILE="$OUT/progress-comment-id"; fi
 
+  # The comment body as it is right now, so this run can tell which listed
+  # findings resolved since the previous overview.
+  PREVIOUS_ID=""
+  if [ -f "$COMMENT_ID_FILE" ]; then PREVIOUS_ID="$(cat "$COMMENT_ID_FILE")"; fi
+  if [ -n "$PREVIOUS_ID" ] && gh api "repos/$REPO/issues/comments/$PREVIOUS_ID" --jq .body > "$OUT/previous-body.md" 2>/dev/null; then
+    :
+  else
+    rm -f "$OUT/previous-body.md"
+  fi
+
   build_overview() {
     local extra="${1:-}"
-    local args=(--brief-url "${BRIEF_URL:-}" --progress-id "$COMMENT_ID_FILE" --out "$OUT/overview-comment.json")
+    local args=(--brief-url "${BRIEF_URL:-}" --repo "$REPO" --pr "$PR"
+      --threads "$OUT/existing-review.json" --posted "$OUT/posted-comments.json"
+      --progress-id "$COMMENT_ID_FILE" --out "$OUT/overview-comment.json")
+    if [ -f "$OUT/previous-body.md" ]; then args+=(--previous-body "$OUT/previous-body.md"); fi
     if [ -z "$REVIEW_ID" ] && [ -f "$OUT/comment.md" ]; then
       # create-review failed; comment.md already holds the overview and the checklist.
       node --experimental-strip-types "$ROOT/src/post-plan.ts" overview \
@@ -246,15 +260,25 @@ if [ "$POST" -eq 1 ]; then
       echo "Posted the review comment $id."
       return 0
     fi
-    echo "warning: could not publish the review comment"
     return 1
   }
 
   build_overview
-  publish_overview \
-    || echo "warning: the overview comment was not published; the review threads will still be posted"
+  if ! publish_overview; then
+    if [ -n "$REVIEW_ID" ]; then
+      die "could not publish the review comment; pending review $REVIEW_ID was kept (submit it on $URL)"
+    fi
+    die "could not publish the review comment"
+  fi
   if [ -n "$REVIEW_ID" ]; then
-    printf '{"event":"COMMENT"}\n' > "$OUT/review-submit.json"
+    COMMENT_ID=""
+    if [ -f "$OUT/pr-comment-id" ]; then COMMENT_ID="$(cat "$OUT/pr-comment-id")"; fi
+    node --input-type=module -e '
+      import { writeFileSync } from "node:fs";
+      const url = `https://github.com/${process.argv[1]}/pull/${process.argv[2]}#issuecomment-${process.argv[3]}`;
+      const body = `_Full overview and open findings: [the FixBrief AI review comment](${url})._`;
+      writeFileSync(process.argv[4], JSON.stringify({ event: "COMMENT", body }));
+    ' "$REPO" "$PR" "$COMMENT_ID" "$OUT/review-submit.json"
     if gh api --method POST "repos/$REPO/pulls/$PR/reviews/$REVIEW_ID/events" --input "$OUT/review-submit.json" >/dev/null; then
       echo "Submitted review $REVIEW_ID with its inline threads."
     else

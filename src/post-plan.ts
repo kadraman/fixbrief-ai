@@ -163,6 +163,134 @@ export interface InlineFinding {
 }
 
 /**
+ * Remove the per-run "Still open" block that dedupeThreads inserts before the
+ * footer. The published comment replaces it with the cumulative findings list.
+ */
+export function stripStillOpenBlock(body: string): string {
+  const start = body.indexOf("### Still open\n");
+  if (start === -1) return body;
+  const footer = body.indexOf("\n\n---\n", start);
+  if (footer === -1) return `${body.slice(0, start).trimEnd()}\n`;
+  return `${body.slice(0, start).trimEnd()}${body.slice(footer)}`;
+}
+
+interface ThreadRef {
+  id?: number;
+  commentId?: number;
+  body?: string;
+  resolved?: boolean;
+  author?: string | { login?: string } | null;
+  path?: string;
+  line?: number | null;
+  originalLine?: number;
+}
+
+interface PostedRef {
+  id: number;
+  body: string;
+  path?: string;
+  line?: number | null;
+}
+
+function threadTitleOf(body: string): string {
+  return /\*\*([^*]+)\*\*/.exec(body)?.[1]?.trim() || "Finding";
+}
+
+function threadSeverityOf(body: string): string {
+  return /<b>([A-Za-z]+)<\/b>/.exec(body)?.[1] ?? "";
+}
+
+function threadLocationOf(thread: ThreadRef): string {
+  if (!thread.path) return "";
+  const line = typeof thread.line === "number" ? thread.line : thread.originalLine;
+  return line !== undefined && line !== null ? `${thread.path}:${line}` : thread.path;
+}
+
+function threadLinkRow(thread: ThreadRef, id: number, repo?: string, pr?: string): string {
+  const severity = threadSeverityOf(thread.body ?? "");
+  const lead = severity ? `**${severity}** · ` : "";
+  const location = threadLocationOf(thread);
+  const where = location ? ` (\`${location}\`)` : "";
+  const link = repo && pr
+    ? `[review thread](https://github.com/${repo}/pull/${pr}#discussion_r${id})`
+    : `review thread \`${id}\``;
+  return `- ${lead}**${threadTitleOf(thread.body ?? "")}**${where} — ${link}`;
+}
+
+function loginKey(login: string): string {
+  return login.trim().toLowerCase().replace(/\[bot\]$/, "");
+}
+
+function trustedThread(thread: ThreadRef, actor: string | undefined): boolean {
+  const author = typeof thread.author === "string" ? thread.author : thread.author?.login;
+  if (!actor || !author) return false;
+  return loginKey(author) === loginKey(actor);
+}
+
+/**
+ * Copilot-style cumulative findings list for the single review comment:
+ * every unresolved FixBrief thread on the PR (earlier runs' included), plus
+ * what resolved since the previous overview. Findings posted this run come
+ * in via `posted`; earlier threads via `threads`.
+ */
+export function openFindingsSections(input: {
+  threads?: ThreadRef[];
+  posted?: PostedRef[];
+  actor?: string;
+  repo?: string;
+  pr?: string;
+  previousBody?: string;
+}): string {
+  const sections: string[] = [];
+  const seen = new Set<number>();
+  const open: Array<{ thread: ThreadRef; id: number }> = [];
+  for (const thread of input.threads ?? []) {
+    const id = thread.commentId ?? thread.id;
+    if (!id || seen.has(id)) continue;
+    if (thread.resolved || !trustedThread(thread, input.actor)) continue;
+    seen.add(id);
+    open.push({ thread, id });
+  }
+  for (const row of input.posted ?? []) {
+    if (!row?.id || seen.has(row.id) || !row.body?.trim()) continue;
+    seen.add(row.id);
+    open.push({ thread: { body: row.body, path: row.path, line: row.line }, id: row.id });
+  }
+  if (open.length) {
+    sections.push([
+      "### Open findings",
+      "",
+      `_FixBrief AI's current assessment of this pull request: ${open.length} unresolved finding${open.length === 1 ? "" : "s"}. Reply on a thread after fixing it._`,
+      "",
+      ...open.map(({ thread, id }) => threadLinkRow(thread, id, input.repo, input.pr)),
+    ].join("\n"));
+  }
+  const previouslyListed = new Set(
+    [...((input.previousBody ?? "").matchAll(/#discussion_r(\d+)/g))].map((match) => Number(match[1])),
+  );
+  const resolved = (input.threads ?? []).filter((thread) => {
+    const id = thread.commentId ?? thread.id;
+    return id && thread.resolved && trustedThread(thread, input.actor) && previouslyListed.has(id);
+  });
+  if (resolved.length) {
+    sections.push([
+      "### Resolved since the last review",
+      "",
+      ...resolved.map((thread) => threadLinkRow(thread, thread.commentId ?? thread.id!, input.repo, input.pr)),
+    ].join("\n"));
+  }
+  return sections.join("\n\n");
+}
+
+/** Insert a block before the overview footer, or append when there is no footer. */
+function insertBeforeFooter(body: string, block: string): string {
+  const marker = "\n\n---\n";
+  const index = body.indexOf(marker);
+  if (index === -1) return `${body.trimEnd()}\n\n${block}\n`;
+  return `${body.slice(0, index).trimEnd()}\n\n${block}${body.slice(index)}`;
+}
+
+/**
  * Body of the single PR comment that carries the overview (and the checklist section).
  * Starts with the progress marker so the next run reuses this comment. `inline`
  * findings are appended verbatim so a failed review submit does not lose them.
@@ -196,14 +324,32 @@ function overview(args: string[]): void {
   const rawBody = bodyPath ? readFileSync(bodyPath, "utf8") : payload!.body;
   const checklistPath = arg("--checklist", args);
   const checklistBody = checklistPath ? readJson<{ body?: string }>(checklistPath).body ?? "" : "";
+  const threadsPath = arg("--threads", args);
+  const threadsFile = threadsPath ? readJson<{ threads?: ThreadRef[]; actor?: string | null }>(threadsPath) : undefined;
+  const postedPath = arg("--posted", args);
+  const posted = postedPath && existsSync(postedPath) ? readJson<PostedRef[]>(postedPath) : undefined;
+  const previousBodyPath = arg("--previous-body", args);
+  const previousBody = previousBodyPath && existsSync(previousBodyPath) ? readFileSync(previousBodyPath, "utf8") : undefined;
+  const repo = arg("--repo", args);
+  const pr = arg("--pr", args);
+  const sections = openFindingsSections({
+    threads: threadsFile?.threads,
+    posted,
+    actor: threadsFile?.actor ?? undefined,
+    repo,
+    pr,
+    previousBody,
+  });
   const inline: InlineFinding[] = args.includes("--with-inline") && payload
     ? [
       ...payload.comments.map((comment) => ({ path: comment.path, line: comment.line, body: comment.body })),
       ...(payload.fileComments ?? []).map((comment) => ({ path: comment.path, line: null, body: comment.body })),
     ]
     : [];
+  let overviewBody = stripStillOpenBlock(rawBody);
+  if (sections) overviewBody = insertBeforeFooter(overviewBody, sections);
   const body = overviewCommentBody({
-    body: rawBody,
+    body: overviewBody,
     inline,
     checklist: checklistBody,
     briefUrl: arg("--brief-url", args),

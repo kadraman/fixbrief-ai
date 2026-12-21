@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { githubReviewPayload, renderChecklistBody, checklistItemFromFinding } from "../src/findings.ts";
-import { fallbackIssueBody, overviewCommentBody } from "../src/post-plan.ts";
+import { fallbackIssueBody, openFindingsSections, overviewCommentBody, stripStillOpenBlock } from "../src/post-plan.ts";
 
 const PROGRESS_MARKER = "<!-- fixbrief-ai-progress -->";
 const BRIEF_HEADING = "**Fix brief for an AI assistant:**";
@@ -215,4 +215,104 @@ test("overview CLI --with-inline appends the payload's line and file findings", 
   assert.match(row.body, /---\n\n\*\*`a\.py:4`\*\*\n\n/);
   assert.match(row.body, /---\n\n\*\*`a\.py`\*\*\n\n/);
   assert.ok(row.body.indexOf("`a.py:4`") < row.body.indexOf("**`a.py`**"), "line findings come first");
+});
+
+const threadBody = (severity: string, title: string) =>
+  `<div align="right"><b>${severity}</b></div>\n\n**${title}**\n\nDetails.\n<!-- fixbrief-ai-fp:abc -->`;
+
+test("openFindingsSections lists all unresolved threads and this run's posted findings", () => {
+  const sections = openFindingsSections({
+    threads: [
+      { commentId: 10, body: threadBody("High", "Old finding"), resolved: false, author: "github-actions[bot]", path: "a.py", line: 4 },
+      { commentId: 11, body: threadBody("Medium", "Resolved finding"), resolved: true, author: "github-actions[bot]", path: "a.py", line: 9 },
+      { commentId: 12, body: threadBody("High", "Human finding"), resolved: false, author: "someone-else", path: "a.py", line: 20 },
+    ],
+    posted: [
+      { id: 10, body: threadBody("High", "Old finding") }, // reused: must not duplicate
+      { id: 90, body: threadBody("Medium", "New finding"), path: "b.ts", line: 7 },
+    ],
+    actor: "github-actions",
+    repo: "acme/app",
+    pr: "7",
+    previousBody: "### Open findings\n\n- **Medium** · **Resolved finding** — [review thread](https://github.com/acme/app/pull/7#discussion_r11)",
+  });
+  assert.match(sections, /### Open findings/);
+  assert.match(sections, /2 unresolved findings/);
+  assert.match(sections, /\*\*High\*\* · \*\*Old finding\*\* \(`a\.py:4`\) — \[review thread\]\(https:\/\/github\.com\/acme\/app\/pull\/7#discussion_r10\)/);
+  assert.match(sections, /\*\*Medium\*\* · \*\*New finding\*\* \(`b\.ts:7`\) — \[review thread\]\(https:\/\/github\.com\/acme\/app\/pull\/7#discussion_r90\)/);
+  assert.ok(!sections.includes("Human finding"), "untrusted threads are not listed");
+  assert.match(sections, /### Resolved since the last review/);
+  assert.match(sections, /\*\*Medium\*\* · \*\*Resolved finding\*\*/);
+  assert.equal(sections.split("discussion_r10").length, 2, "reused thread listed once");
+});
+
+test("openFindingsSections is empty without findings and skips unlisted resolved threads", () => {
+  assert.equal(openFindingsSections({ threads: [], posted: [], actor: "github-actions" }), "");
+  const onlyResolved = openFindingsSections({
+    threads: [
+      { commentId: 11, body: threadBody("Medium", "Resolved long ago"), resolved: true, author: "github-actions[bot]", path: "a.py", line: 9 },
+    ],
+    actor: "github-actions",
+    previousBody: "",
+  });
+  assert.equal(onlyResolved, "", "resolved threads never listed before are not listed");
+});
+
+test("stripStillOpenBlock removes the per-run block but keeps the footer", () => {
+  const body = [
+    "## FixBrief AI review",
+    "",
+    "Overview.",
+    "",
+    "### Still open",
+    "",
+    "_1 finding already has an unresolved review thread._",
+    "",
+    "- **Shared** — review comment `55`",
+    "",
+    "---",
+    "_Reviewed 3 diff pieces._",
+  ].join("\n");
+  const stripped = stripStillOpenBlock(body);
+  assert.ok(!stripped.includes("Still open"), "the block is gone");
+  assert.ok(!stripped.includes("Shared"), "the block's rows are gone");
+  assert.match(stripped, /Overview\.\n\n---\n_Reviewed 3 diff pieces\._/);
+  assert.equal(stripStillOpenBlock("No block here.\n"), "No block here.\n");
+});
+
+test("overview CLI inserts the cumulative sections before the footer and strips Still open", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fixbrief-sections-"));
+  const payload = githubReviewPayload(
+    [sig({ id: "RB1", title: "inline one" }) as any], 0.85, Number.POSITIVE_INFINITY, undefined, [],
+    false, { title: "t", body: "b", files: [] }, 0.75, [],
+  );
+  // Mimic the body after the engine appended the footer and dedupeThreads
+  // inserted its per-run "Still open" block before it.
+  const withBlock = `${payload.body.trimEnd()}\n\n### Still open\n\n_1 finding already has an unresolved review thread._\n\n- **Shared** — review comment \`55\`\n\n---\n_Reviewed 3 diff pieces in 1 API call(s).\n`;
+  writeFileSync(join(dir, "review-payload.json"), JSON.stringify({ ...payload, body: withBlock }));
+  writeFileSync(join(dir, "existing-review.json"), JSON.stringify({
+    threads: [
+      { commentId: 55, body: threadBody("High", "Old shared"), resolved: false, author: "github-actions[bot]", path: "a.py", line: 4 },
+    ],
+    actor: "github-actions",
+  }));
+  writeFileSync(join(dir, "posted-comments.json"), JSON.stringify([]));
+  writeFileSync(join(dir, "progress-comment-id"), "777\n");
+  const run = spawnSync(process.execPath, [
+    "--experimental-strip-types", "src/post-plan.ts", "overview",
+    "--payload", join(dir, "review-payload.json"),
+    "--repo", "acme/app", "--pr", "7",
+    "--threads", join(dir, "existing-review.json"),
+    "--posted", join(dir, "posted-comments.json"),
+    "--progress-id", join(dir, "progress-comment-id"),
+    "--out", join(dir, "overview-comment.json"),
+  ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  const row = JSON.parse(readFileSync(join(dir, "overview-comment.json"), "utf8"));
+  assert.ok(!row.body.includes("Still open"), "the per-run block is stripped from the published comment");
+  assert.match(row.body, /### Open findings/);
+  assert.match(row.body, /\*\*High\*\* · \*\*Old shared\*\* \(`a\.py:4`\) — \[review thread\]\(https:\/\/github\.com\/acme\/app\/pull\/7#discussion_r55\)/);
+  const sectionsAt = row.body.indexOf("### Open findings");
+  const footerAt = row.body.indexOf("\n---\n");
+  assert.ok(sectionsAt > -1 && sectionsAt < footerAt, "sections come before the footer");
 });
