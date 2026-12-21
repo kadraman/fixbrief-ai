@@ -201,8 +201,8 @@ if [ "$POST" -eq 1 ]; then
   fi
 
   # Publish the single PR comment (cumulative overview + checklist + fix-brief
-  # link), then submit the review with its inline threads and this run's overview
-  # in the body, pointing at that comment.
+  # link), then submit the review with its inline threads and a run-scoped body
+  # pointing at that comment.
   PAYLOAD="$OUT/deduped-payload.json"
   [ -f "$PAYLOAD" ] || PAYLOAD="$OUT/review-payload.json"
   COMMENT_ID_FILE="$OUT/pr-comment-id"

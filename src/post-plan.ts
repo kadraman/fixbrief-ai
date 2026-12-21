@@ -243,18 +243,18 @@ export function openFindingsSections(input: {
 }): string {
   const sections: string[] = [];
   const seen = new Set<number>();
-  const open: Array<{ thread: ThreadRef; id: number }> = [];
+  const open: Array<{ thread: ThreadRef; id: number; isNew: boolean }> = [];
   for (const thread of input.threads ?? []) {
     const id = thread.commentId ?? thread.id;
     if (!id || seen.has(id)) continue;
     if (thread.resolved || !trustedThread(thread, input.actor)) continue;
     seen.add(id);
-    open.push({ thread, id });
+    open.push({ thread, id, isNew: false });
   }
   for (const row of input.posted ?? []) {
     if (!row?.id || seen.has(row.id) || !row.body?.trim()) continue;
     seen.add(row.id);
-    open.push({ thread: { body: row.body, path: row.path, line: row.line }, id: row.id });
+    open.push({ thread: { body: row.body, path: row.path, line: row.line }, id: row.id, isNew: true });
   }
   if (open.length) {
     sections.push([
@@ -262,7 +262,7 @@ export function openFindingsSections(input: {
       "",
       `_FixBrief AI's current assessment of this pull request: ${open.length} unresolved finding${open.length === 1 ? "" : "s"}. Reply on a thread after fixing it._`,
       "",
-      ...open.map(({ thread, id }) => threadLinkRow(thread, id, input.repo, input.pr)),
+      ...open.map(({ thread, id, isNew }) => `${threadLinkRow(thread, id, input.repo, input.pr)}${isNew ? " · _new_" : ""}`),
     ].join("\n"));
   }
   const previouslyListed = new Set(
@@ -368,12 +368,33 @@ function overview(args: string[]): void {
 }
 
 /**
- * Body of the submitted review: this run's overview (the per-run "Still open"
- * block stays, it is context for this run) plus a pointer to the cumulative
- * review comment and the fix-brief download link.
+ * Remove one "### heading" section (up to the next heading or the footer) from an
+ * overview body. Used by the review body, whose findings-without-a-thread sections
+ * live in the checklist section of the cumulative comment instead.
+ */
+function dropOverviewSection(body: string, heading: string): string {
+  const headingStart = body.indexOf(`\n### ${heading}`);
+  if (headingStart === -1) return body;
+  const rest = body.slice(headingStart + 1);
+  const next = rest.search(/\n### |\n\n---\n/);
+  if (next === -1) return `${body.slice(0, headingStart).trimEnd()}\n`;
+  return `${body.slice(0, headingStart)}${rest.slice(next)}`.replace("\n\n\n---\n", "\n\n---\n");
+}
+
+/**
+ * Body of the submitted review: only what is scoped to this run — what it
+ * reviewed, its reused-thread notes, the fix-brief link, and a pointer to the
+ * cumulative comment. The PR overview and the findings-without-a-thread sections
+ * are not repeated here; the single review comment is the only summary, the way
+ * GitHub Copilot keeps its walkthrough in the refreshed overview comment.
  */
 export function reviewSubmitBody(payload: GitHubReviewPayload, commentUrl?: string, briefUrl?: string): string {
-  let body = payload.body.trimEnd();
+  const full = payload.body;
+  const coverage = full.indexOf("**Reviewed changes**");
+  const runScoped = coverage === -1
+    ? full
+    : dropOverviewSection(dropOverviewSection(full.slice(coverage), "Could not place on a changed file"), "Over the inline cap");
+  let body = `## FixBrief AI review\n\n${runScoped.trimEnd()}`;
   if (commentUrl) body += `\n\n_Current status of every finding: [the FixBrief AI review comment](${commentUrl})._`;
   if (briefUrl) body = appendBriefDownloadLink(body, briefUrl).trimEnd();
   return `${body}\n`;

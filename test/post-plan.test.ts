@@ -239,7 +239,8 @@ test("openFindingsSections lists all unresolved threads and this run's posted fi
   assert.match(sections, /### Open findings/);
   assert.match(sections, /2 unresolved findings/);
   assert.match(sections, /\*\*High\*\* · \*\*Old finding\*\* \(`a\.py:4`\) — \[review thread\]\(https:\/\/github\.com\/acme\/app\/pull\/7#discussion_r10\)/);
-  assert.match(sections, /\*\*Medium\*\* · \*\*New finding\*\* \(`b\.ts:7`\) — \[review thread\]\(https:\/\/github\.com\/acme\/app\/pull\/7#discussion_r90\)/);
+  assert.match(sections, /\*\*Medium\*\* · \*\*New finding\*\* \(`b\.ts:7`\) — \[review thread\]\(https:\/\/github\.com\/acme\/app\/pull\/7#discussion_r90\) · _new_/);
+  assert.ok(!sections.includes("#discussion_r10) · _new_"), "threads from earlier runs are not labelled new");
   assert.ok(!sections.includes("Human finding"), "untrusted threads are not listed");
   assert.match(sections, /### Resolved since the last review/);
   assert.match(sections, /\*\*Medium\*\* · \*\*Resolved finding\*\*/);
@@ -317,14 +318,23 @@ test("overview CLI inserts the cumulative sections before the footer and strips 
   assert.ok(sectionsAt > -1 && sectionsAt < footerAt, "sections come before the footer");
 });
 
-test("reviewSubmitBody keeps the still-open block and adds the comment pointer and brief link", () => {
-  const payload = githubReviewPayload([], 0.85, Number.POSITIVE_INFINITY, undefined, [], false, { title: "t", body: "b", files: [] }, 0.75, []);
-  payload.body = "## FixBrief AI review\n\nOverview.\n\n### Still open\n\n- **Shared** — review comment `55`\n\n---\n_Reviewed 3 diff pieces._\n";
+test("reviewSubmitBody is run-scoped: coverage and still-open stay, PR overview and checklist-only sections drop", () => {
+  const payload = githubReviewPayload(
+    [], 0.85, Number.POSITIVE_INFINITY, undefined,
+    [sig({ id: "RB4", file: "gone.py", title: "unplaceable" }) as any],
+    false, { title: "PR title", body: "PR description", files: [] }, 0.75, [],
+  );
+  payload.body = payload.body.trimEnd()
+    + "\n\n### Still open\n\n- **Shared** — review comment `55`\n\n---\n_Reviewed 3 diff pieces in 1 API call(s)._\n";
   const body = reviewSubmitBody(
     payload, "https://github.com/acme/app/pull/7#issuecomment-910", "http://artifact",
   );
+  assert.ok(body.startsWith("## FixBrief AI review\n\n**Reviewed changes**"), "the review body starts with the run's coverage");
   assert.ok(body.includes("### Still open"), "the per-run block stays on the review");
-  assert.ok(body.includes(payload.body.trim()), "the overview is carried over");
+  assert.ok(!body.includes("PR title") && !body.includes("PR description"), "the PR overview is not repeated on the review");
+  assert.ok(!body.includes("Could not place on a changed file"), "checklist-only findings stay in the comment");
+  assert.ok(!body.includes("unplaceable"), "the dropped section's findings are not duplicated");
+  assert.ok(body.includes("_Reviewed 3 diff pieces"), "the run's footer (scope) stays");
   assert.match(body, /\[the FixBrief AI review comment\]\(https:\/\/github\.com\/acme\/app\/pull\/7#issuecomment-910\)/);
   assert.match(body, /\[download fix-brief\.md\]\(http:\/\/artifact\)/);
   const minimal = reviewSubmitBody(payload);
@@ -332,11 +342,11 @@ test("reviewSubmitBody keeps the still-open block and adds the comment pointer a
   assert.ok(!minimal.includes("download fix-brief.md"), "no brief link without a brief url");
 });
 
-test("review-body CLI writes a COMMENT event with this run's overview", () => {
+test("review-body CLI writes a COMMENT event with the run-scoped summary", () => {
   const dir = mkdtempSync(join(tmpdir(), "fixbrief-review-body-"));
   const payload = githubReviewPayload(
     [sig({ id: "RB1", title: "inline one" }) as any], 0.85, Number.POSITIVE_INFINITY, undefined, [],
-    false, { title: "t", body: "b", files: [] }, 0.75, [],
+    false, { title: "PR title", body: "PR description", files: [] }, 0.75, [],
   );
   writeFileSync(join(dir, "review-payload.json"), JSON.stringify(payload));
   const run = spawnSync(process.execPath, [
@@ -349,7 +359,8 @@ test("review-body CLI writes a COMMENT event with this run's overview", () => {
   assert.equal(run.status, 0, run.stderr);
   const row = JSON.parse(readFileSync(join(dir, "review-submit.json"), "utf8"));
   assert.equal(row.event, "COMMENT");
-  assert.ok(row.body.includes(payload.body.trim()), "the overview is carried over");
+  assert.ok(row.body.includes("**Reviewed changes**"), "the run's coverage is carried over");
+  assert.ok(!row.body.includes("PR title") && !row.body.includes("PR description"), "the PR overview is not repeated");
   assert.match(row.body, /#issuecomment-910/);
   assert.match(row.body, /\[download fix-brief\.md\]\(http:\/\/artifact\)/);
 });

@@ -11,10 +11,11 @@
 # unresolved review thread, it stays silent so the earlier review remains.
 # The PR keeps one comment: it shows progress while the review runs and then
 # becomes the cumulative summary — the overview, every open finding with a
-# link to its thread, what resolved since the last review, the checklist
-# section, and the fix-brief link. Each review carries its inline threads
-# plus that run's overview in its body, with a pointer to that comment.
-# Critical/high and fix-brief medium
+# link to its thread (new ones labelled), what resolved since the last review,
+# the checklist section, and the fix-brief link. Each review carries its inline
+# threads plus a run-scoped body: the coverage summary, reused-thread notes,
+# the fix-brief link, and a pointer to that comment. Critical/high and fix-brief
+# medium
 # findings are review threads. A file that is in the diff but whose line is
 # not commentable gets a file comment; other unplaceable findings go into the
 # checklist section of that one comment.

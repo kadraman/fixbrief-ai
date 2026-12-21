@@ -651,8 +651,8 @@ if ($Post) {
   }
 
   # Publish the single PR comment (cumulative overview + checklist + fix-brief
-  # link), then submit the review with its inline threads and this run's
-  # overview in the body, pointing at that comment.
+  # link), then submit the review with its inline threads and a run-scoped body
+  # pointing at that comment.
   $PayloadPath = $dedupedPath
   if (-not (Test-Path -LiteralPath $PayloadPath)) { $PayloadPath = $reviewPayloadPath }
   $CommentIdFile = Join-Path $Out "pr-comment-id"
