@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { githubReviewPayload, renderChecklistBody, checklistItemFromFinding } from "../src/findings.ts";
-import { fallbackIssueBody, openFindingsSections, overviewCommentBody, stripStillOpenBlock } from "../src/post-plan.ts";
+import { fallbackIssueBody, openFindingsSections, overviewCommentBody, reviewSubmitBody, stripStillOpenBlock } from "../src/post-plan.ts";
 
 const PROGRESS_MARKER = "<!-- fixbrief-ai-progress -->";
 const BRIEF_HEADING = "**Fix brief for an AI assistant:**";
@@ -315,4 +315,73 @@ test("overview CLI inserts the cumulative sections before the footer and strips 
   const sectionsAt = row.body.indexOf("### Open findings");
   const footerAt = row.body.indexOf("\n---\n");
   assert.ok(sectionsAt > -1 && sectionsAt < footerAt, "sections come before the footer");
+});
+
+test("reviewSubmitBody keeps the still-open block and adds the comment pointer and brief link", () => {
+  const payload = githubReviewPayload([], 0.85, Number.POSITIVE_INFINITY, undefined, [], false, { title: "t", body: "b", files: [] }, 0.75, []);
+  payload.body = "## FixBrief AI review\n\nOverview.\n\n### Still open\n\n- **Shared** — review comment `55`\n\n---\n_Reviewed 3 diff pieces._\n";
+  const body = reviewSubmitBody(
+    payload, "https://github.com/acme/app/pull/7#issuecomment-910", "http://artifact",
+  );
+  assert.ok(body.includes("### Still open"), "the per-run block stays on the review");
+  assert.ok(body.includes(payload.body.trim()), "the overview is carried over");
+  assert.match(body, /\[the FixBrief AI review comment\]\(https:\/\/github\.com\/acme\/app\/pull\/7#issuecomment-910\)/);
+  assert.match(body, /\[download fix-brief\.md\]\(http:\/\/artifact\)/);
+  const minimal = reviewSubmitBody(payload);
+  assert.ok(!minimal.includes("the FixBrief AI review comment"), "no pointer without a comment url");
+  assert.ok(!minimal.includes("download fix-brief.md"), "no brief link without a brief url");
+});
+
+test("review-body CLI writes a COMMENT event with this run's overview", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fixbrief-review-body-"));
+  const payload = githubReviewPayload(
+    [sig({ id: "RB1", title: "inline one" }) as any], 0.85, Number.POSITIVE_INFINITY, undefined, [],
+    false, { title: "t", body: "b", files: [] }, 0.75, [],
+  );
+  writeFileSync(join(dir, "review-payload.json"), JSON.stringify(payload));
+  const run = spawnSync(process.execPath, [
+    "--experimental-strip-types", "src/post-plan.ts", "review-body",
+    "--payload", join(dir, "review-payload.json"),
+    "--comment-url", "https://github.com/acme/app/pull/7#issuecomment-910",
+    "--brief-url", "http://artifact",
+    "--out", join(dir, "review-submit.json"),
+  ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  const row = JSON.parse(readFileSync(join(dir, "review-submit.json"), "utf8"));
+  assert.equal(row.event, "COMMENT");
+  assert.ok(row.body.includes(payload.body.trim()), "the overview is carried over");
+  assert.match(row.body, /#issuecomment-910/);
+  assert.match(row.body, /\[download fix-brief\.md\]\(http:\/\/artifact\)/);
+});
+
+test("overview --with-inline --drop-posted leaves the deleted review's comments out of open findings", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fixbrief-drop-posted-"));
+  const payload = githubReviewPayload(
+    [sig({ id: "RB1", title: "inline one" }) as any], 0.85, Number.POSITIVE_INFINITY, undefined, [],
+    false, { title: "t", body: "b", files: [] }, 0.75, [],
+  );
+  writeFileSync(join(dir, "review-payload.json"), JSON.stringify(payload));
+  writeFileSync(join(dir, "posted-comments.json"), JSON.stringify([
+    { id: 501, body: threadBody("High", "pending finding"), path: "a.py", line: 4 },
+    { id: 502, body: threadBody("Medium", "file finding"), path: "b.py", line: 9 },
+  ]));
+  writeFileSync(join(dir, "review-comments.json"), JSON.stringify([
+    { id: 501, body: threadBody("High", "pending finding"), path: "a.py", line: 4 },
+  ]));
+  writeFileSync(join(dir, "progress-comment-id"), "777\n");
+  const run = spawnSync(process.execPath, [
+    "--experimental-strip-types", "src/post-plan.ts", "overview",
+    "--payload", join(dir, "review-payload.json"),
+    "--repo", "acme/app", "--pr", "7",
+    "--posted", join(dir, "posted-comments.json"),
+    "--drop-posted", join(dir, "review-comments.json"),
+    "--with-inline",
+    "--progress-id", join(dir, "progress-comment-id"),
+    "--out", join(dir, "overview-comment.json"),
+  ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  const row = JSON.parse(readFileSync(join(dir, "overview-comment.json"), "utf8"));
+  assert.ok(!row.body.includes("discussion_r501"), "the deleted review's comment is not listed");
+  assert.match(row.body, /discussion_r502/, "the surviving file comment stays listed");
+  assert.match(row.body, /\*\*`a\.py:4`\*\*/, "the inline finding is appended verbatim");
 });

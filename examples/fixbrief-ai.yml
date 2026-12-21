@@ -13,7 +13,8 @@
 # becomes the cumulative summary — the overview, every open finding with a
 # link to its thread, what resolved since the last review, the checklist
 # section, and the fix-brief link. Each review carries its inline threads
-# and a one-line pointer to that comment. Critical/high and fix-brief medium
+# plus that run's overview in its body, with a pointer to that comment.
+# Critical/high and fix-brief medium
 # findings are review threads. A file that is in the diff but whose line is
 # not commentable gets a file comment; other unplaceable findings go into the
 # checklist section of that one comment.

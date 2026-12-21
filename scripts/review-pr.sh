@@ -201,22 +201,14 @@ if [ "$POST" -eq 1 ]; then
   fi
 
   # Publish the single PR comment (cumulative overview + checklist + fix-brief
-  # link), then submit the review with its inline threads and a one-line pointer
-  # to that comment.
+  # link), then submit the review with its inline threads and this run's overview
+  # in the body, pointing at that comment.
   PAYLOAD="$OUT/deduped-payload.json"
   [ -f "$PAYLOAD" ] || PAYLOAD="$OUT/review-payload.json"
   COMMENT_ID_FILE="$OUT/pr-comment-id"
   if [ ! -f "$COMMENT_ID_FILE" ]; then COMMENT_ID_FILE="$OUT/progress-comment-id"; fi
-
-  # The comment body as it is right now, so this run can tell which listed
-  # findings resolved since the previous overview.
-  PREVIOUS_ID=""
-  if [ -f "$COMMENT_ID_FILE" ]; then PREVIOUS_ID="$(cat "$COMMENT_ID_FILE")"; fi
-  if [ -n "$PREVIOUS_ID" ] && gh api "repos/$REPO/issues/comments/$PREVIOUS_ID" --jq .body > "$OUT/previous-body.md" 2>/dev/null; then
-    :
-  else
-    rm -f "$OUT/previous-body.md"
-  fi
+  # previous-body.md was saved by progress-comment.sh before this run replaced
+  # the comment, so resolved findings can be told apart from unlisted ones.
 
   build_overview() {
     local extra="${1:-}"
@@ -229,7 +221,11 @@ if [ "$POST" -eq 1 ]; then
       node --experimental-strip-types "$ROOT/src/post-plan.ts" overview \
         --body "$OUT/comment.md" "${args[@]}"
     else
-      if [ "$extra" = "with-inline" ]; then args+=(--with-inline); fi
+      if [ "$extra" = "with-inline" ]; then
+        # The pending review's own comments are appended verbatim; exclude them
+        # from the open-findings list because the review is deleted afterwards.
+        args+=(--with-inline --drop-posted "$OUT/review-comments.json")
+      fi
       node --experimental-strip-types "$ROOT/src/post-plan.ts" overview \
         --payload "$PAYLOAD" --checklist "$OUT/checklist-plan.json" "${args[@]}"
     fi
@@ -273,12 +269,11 @@ if [ "$POST" -eq 1 ]; then
   if [ -n "$REVIEW_ID" ]; then
     COMMENT_ID=""
     if [ -f "$OUT/pr-comment-id" ]; then COMMENT_ID="$(cat "$OUT/pr-comment-id")"; fi
-    node --input-type=module -e '
-      import { writeFileSync } from "node:fs";
-      const url = `https://github.com/${process.argv[1]}/pull/${process.argv[2]}#issuecomment-${process.argv[3]}`;
-      const body = `_Full overview and open findings: [the FixBrief AI review comment](${url})._`;
-      writeFileSync(process.argv[4], JSON.stringify({ event: "COMMENT", body }));
-    ' "$REPO" "$PR" "$COMMENT_ID" "$OUT/review-submit.json"
+    SUBMIT_ARGS=(--payload "$PAYLOAD" --brief-url "${BRIEF_URL:-}" --out "$OUT/review-submit.json")
+    if [ -n "$COMMENT_ID" ]; then
+      SUBMIT_ARGS+=(--comment-url "https://github.com/$REPO/pull/$PR#issuecomment-$COMMENT_ID")
+    fi
+    node --experimental-strip-types "$ROOT/src/post-plan.ts" review-body "${SUBMIT_ARGS[@]}"
     if gh api --method POST "repos/$REPO/pulls/$PR/reviews/$REVIEW_ID/events" --input "$OUT/review-submit.json" >/dev/null; then
       echo "Submitted review $REVIEW_ID with its inline threads."
     else

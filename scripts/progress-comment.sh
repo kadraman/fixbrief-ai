@@ -20,8 +20,13 @@ ${RUN_URL:+[View workflow run]($RUN_URL)}"
 existing="$(gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" \
   --jq ".[] | select(.body | contains(\"$MARKER\")) | .id" | tail -n 1 || true)"
 if [ -n "$existing" ]; then
+  # Save the previous overview before this run's progress replaces it, so the
+  # final comment can tell which listed findings resolved since the last review.
+  gh api "repos/$REPO/issues/comments/$existing" --jq .body > "$OUT_DIR/previous-body.md" 2>/dev/null \
+    || rm -f "$OUT_DIR/previous-body.md"
   gh api --method PATCH "repos/$REPO/issues/comments/$existing" -f body="$BODY" >/dev/null
 else
+  rm -f "$OUT_DIR/previous-body.md"
   existing="$(gh api --method POST "repos/$REPO/issues/$PR_NUMBER/comments" -f body="$BODY" --jq .id)"
 fi
 printf '%s\n' "$existing" > "$OUT_DIR/progress-comment-id"

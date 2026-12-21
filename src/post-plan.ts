@@ -327,7 +327,16 @@ function overview(args: string[]): void {
   const threadsPath = arg("--threads", args);
   const threadsFile = threadsPath ? readJson<{ threads?: ThreadRef[]; actor?: string | null }>(threadsPath) : undefined;
   const postedPath = arg("--posted", args);
-  const posted = postedPath && existsSync(postedPath) ? readJson<PostedRef[]>(postedPath) : undefined;
+  let posted = postedPath && existsSync(postedPath) ? readJson<PostedRef[]>(postedPath) : undefined;
+  // With --with-inline the pending review is about to be deleted; its comments are
+  // appended verbatim instead, so they must not stay in the open-findings list.
+  const dropPath = arg("--drop-posted", args);
+  if (posted && dropPath && existsSync(dropPath)) {
+    const dropped = new Set(
+      readJson<Array<{ id?: number }>>(dropPath).map((row) => row.id).filter((id): id is number => !!id),
+    );
+    posted = posted.filter((row) => !dropped.has(row.id));
+  }
   const previousBodyPath = arg("--previous-body", args);
   const previousBody = previousBodyPath && existsSync(previousBodyPath) ? readFileSync(previousBodyPath, "utf8") : undefined;
   const repo = arg("--repo", args);
@@ -358,6 +367,24 @@ function overview(args: string[]): void {
   writeFileSync(requireArg("--out", args), JSON.stringify({ ...(id ? { id } : {}), body }, null, 2));
 }
 
+/**
+ * Body of the submitted review: this run's overview (the per-run "Still open"
+ * block stays, it is context for this run) plus a pointer to the cumulative
+ * review comment and the fix-brief download link.
+ */
+export function reviewSubmitBody(payload: GitHubReviewPayload, commentUrl?: string, briefUrl?: string): string {
+  let body = payload.body.trimEnd();
+  if (commentUrl) body += `\n\n_Current status of every finding: [the FixBrief AI review comment](${commentUrl})._`;
+  if (briefUrl) body = appendBriefDownloadLink(body, briefUrl).trimEnd();
+  return `${body}\n`;
+}
+
+function reviewBody(args: string[]): void {
+  const payload = readJson<GitHubReviewPayload>(requireArg("--payload", args));
+  const body = reviewSubmitBody(payload, arg("--comment-url", args), arg("--brief-url", args));
+  writeFileSync(requireArg("--out", args), JSON.stringify({ event: "COMMENT", body }, null, 2));
+}
+
 function main(): void {
   const args = process.argv.slice(2);
   const command = args[0];
@@ -365,7 +392,8 @@ function main(): void {
   else if (command === "absorb") absorb(args.slice(1));
   else if (command === "fallback") fallback(args.slice(1));
   else if (command === "overview") overview(args.slice(1));
-  else throw new Error("usage: post-plan.ts plan|absorb|fallback|overview ...");
+  else if (command === "review-body") reviewBody(args.slice(1));
+  else throw new Error("usage: post-plan.ts plan|absorb|fallback|overview|review-body ...");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
