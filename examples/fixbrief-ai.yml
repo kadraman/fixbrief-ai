@@ -6,13 +6,19 @@
 #   Variable  LLM_PROVIDER   "openai" (default) or "anthropic"
 #   Variable  LLM_BASE_URL   leave unset for OpenAI; set for DeepSeek/OpenRouter/etc.
 #
-# On opened/reopened the action reviews the full PR against the PR head SHA.
 # On synchronize it reviews only the new commits (before...PR head) when that
 # SHA is still an ancestor of the new head. If every finding already has an
 # unresolved review thread, it stays silent so the earlier review remains.
-# Critical/high and fix-brief medium findings are review threads. A file that
-# is in the diff but whose line is not commentable gets a file comment; other
-# unplaceable findings share one checklist comment.
+# The PR keeps one comment: it shows progress while the review runs and then
+# becomes the cumulative summary — the overview, every open finding with a
+# link to its thread (new ones labelled), what resolved since the last review,
+# the checklist section, and the fix-brief link. Each review carries its inline
+# threads plus a run-scoped body: the coverage summary, reused-thread notes,
+# the fix-brief link, and a pointer to that comment. Critical/high and fix-brief
+# medium
+# findings are review threads. A file that is in the diff but whose line is
+# not commentable gets a file comment; other unplaceable findings go into the
+# checklist section of that one comment.
 # Default consistency-runs is 2: agreement adjusts confidence; critical/high that
 # clear the floor still publish as one-offs. refute defaults to true: one extra
 # call can drop a publishable finding when the checkout shows it is false.

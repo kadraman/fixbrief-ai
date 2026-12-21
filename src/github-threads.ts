@@ -6,6 +6,7 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CHECKLIST_MARKER } from "./findings.ts";
+import { PROGRESS_MARKER } from "./progress.ts";
 import type { ExistingThread } from "./thread-dedupe.ts";
 
 const THREADS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
@@ -116,15 +117,27 @@ function parseJsonArrays(text: string): Array<{ id?: number; body?: string }> {
   return rows;
 }
 
+/**
+ * Pick the comment that carries the checklist. The unified overview comment
+ * (progress marker + checklist marker) wins over a legacy checklist-only
+ * comment; otherwise the last checklist comment wins, as before.
+ */
+export function pickChecklistComment(rows: Array<{ id?: number; body?: string }>): { id: number; body: string } | null {
+  let legacy: { id: number; body: string } | null = null;
+  let unified: { id: number; body: string } | null = null;
+  for (const comment of rows) {
+    const body = comment.body ?? "";
+    if (!comment.id || !body.includes(CHECKLIST_MARKER)) continue;
+    const row = { id: comment.id, body };
+    if (body.includes(PROGRESS_MARKER)) unified = row;
+    else legacy = row;
+  }
+  return unified ?? legacy;
+}
+
 function fetchChecklist(repo: string, pr: number): { id: number; body: string } | null {
   const raw = gh(["api", "--paginate", `repos/${repo}/issues/${pr}/comments`]);
-  let found: { id: number; body: string } | null = null;
-  for (const comment of parseJsonArrays(raw)) {
-    if (comment.id && (comment.body ?? "").includes(CHECKLIST_MARKER)) {
-      found = { id: comment.id, body: comment.body ?? "" };
-    }
-  }
-  return found;
+  return pickChecklistComment(parseJsonArrays(raw));
 }
 
 function main(): void {

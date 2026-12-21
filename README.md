@@ -3,7 +3,7 @@
 AI-powered pull request review for GitHub that works with **any model** (OpenAI, Claude, DeepSeek, OpenRouter, Ollama, anything OpenAI-compatible), **doesn't truncate large PRs**, and writes a **fix brief**: a markdown prompt you can hand to an AI coding assistant to apply the fixes.
 
 - **Large PRs:** the diff is split per file (and per hunk for huge files), reviewed in batches, then merged into one review. Skipped files and failed batches are summarised with a collapsible file list in the comment, never silently dropped.
-- **Visible progress:** the GitHub Action keeps one marked PR comment updated while batches and consistency runs are processing, then replaces it with the workflow result.
+- **Visible progress and a cumulative summary:** the GitHub Action keeps one marked PR comment updated while batches and consistency runs are processing. When the review finishes, that comment becomes the review summary: the overview, a Copilot-style list of every open finding (with severity, a `new` label on findings from the latest run, and a link to its thread), what resolved since the last review, the checklist section, and the fix-brief link. Each submitted review carries its inline threads plus a run-scoped body — what that run reviewed, its reused-thread notes, the fix-brief link, and a pointer to the comment — so the comment stays the single summary, the way GitHub Copilot keeps its walkthrough in the refreshed overview comment.
 - **Structured findings:** the model returns canonical Findings (with categories you can allowlist), which FixBrief AI renders into Copilot-style overview, inline comments and suggestions.
 - **Any provider:** two protocols cover nearly everything: `openai` (OpenAI-compatible) and `anthropic`.
 - **Fix brief:** creates a `fix-brief.md` that lists each actionable finding with file, problem, suggested fix and a "done when" check, plus rules that tell the assistant to verify each finding before changing anything.
@@ -23,7 +23,7 @@ src/                       TypeScript library and engine
   attach-replies.ts        attach per-finding PR reply commands to fix-brief.md
 scripts/                   local CLIs and Action helpers
   review-pr.sh             run against an existing PR from your machine
-  review-pr.ps1            PowerShell equivalent
+  review-pr.ps1            PowerShell equivalent (same flow as review-pr.sh, including --post)
   compute-diffs.sh         review diff + GitHub PR anchor diff for Actions
   calibrate.ts             calibration harness for confidence thresholds
 test/                      unit tests (one file per module)
@@ -51,7 +51,9 @@ scripts/review-pr.sh 123 --repo OWNER/NAME
 scripts/review-pr.sh https://github.com/OWNER/NAME/pull/123
 
 # Post the result as a PR review once you're happy with it.
-# If fix-brief.md was produced, it is uploaded as a secret gist and linked from the review:
+# If fix-brief.md was produced, it is uploaded as a secret gist and linked from the review.
+# Note: a gist URL is not access-controlled, so for private repositories the brief
+# stays reachable by anyone who has the URL even after repository access is revoked:
 scripts/review-pr.sh 123 --repo OWNER/NAME --post
 
 # Try a different model without editing .env:
@@ -118,7 +120,7 @@ Use `actions/checkout` with `fetch-depth: 0` (as in the example) so very large d
 | `max-batches` | `40` | cost guard; extra batches are listed as "not reviewed" |
 | `minimum-confidence` | `0.85` | confidence floor for critical and high findings. Medium findings at or above the fix-brief floor (≥ `0.75`) are posted as review threads too. Low, info, and weaker findings stay in the workflow job summary |
 | `categories` | `all` | comma-separated finding categories to keep (`security`, `quality`, `maintainability`, `performance`, `architecture`, `testing`, `documentation`, `compliance`), or `all`. Applied in the prompt and again as a hard filter after scoring. Style / formatting / lint nits stay out of scope regardless |
-| `max-inline-comments` | `0` (all) | optional cap on review threads (line and file comments together); `0` means no cap. Overflow is listed in the overview and in one checklist comment |
+| `max-inline-comments` | `0` (all) | optional cap on review threads (line and file comments together); `0` means no cap. Overflow is listed in the overview and in the checklist section of the review comment |
 | `workers` | `3` | parallel API calls |
 | `fix-brief` | `true` | also produce `fix-brief.md` (PR-gated findings plus medium severity at ≥ `0.75`; override with env `FIX_BRIEF_MEDIUM_CONFIDENCE`) |
 | `post-comment` | `true` | post the review as a PR comment |
@@ -176,7 +178,7 @@ The PR review links to the `fix-brief.md` artifact (kept 14 days) and includes a
 claude -p "$(cat fix-brief.md)"
 ```
 
-or paste/attach it in Copilot, Cursor, or a chat session. The brief tells the assistant to verify each finding first, keep changes minimal, run the tests, and **report back on the pull request for every finding** (what it fixed, or why it skipped it). Each finding that could be attached to the diff has a review thread, and the brief includes one `gh` reply command for that thread. The command does nothing if that reply was already posted. Findings that could not be attached share **one** checklist comment, which the brief updates in place. The assistant is told not to open any other pull request comment. The findings come from an LLM reading diffs in separate batches, so **read the brief before running it** and review the resulting changes like any other PR.
+or paste/attach it in Copilot, Cursor, or a chat session. The brief tells the assistant to verify each finding first, keep changes minimal, run the tests, and **report back on the pull request for every finding** (what it fixed, or why it skipped it). Each finding that could be attached to the diff has a review thread, and the brief includes one `gh` reply command for that thread. The command does nothing if that reply was already posted. Findings that could not be attached share **one** checklist section inside the same review comment, which the brief updates in place. The assistant is told not to open any other pull request comment. The findings come from an LLM reading diffs in separate batches, so **read the brief before running it** and review the resulting changes like any other PR.
 
 ---
 
@@ -190,10 +192,10 @@ or paste/attach it in Copilot, Cursor, or a chat session. The brief tells the as
 
 ### What gets posted, and when
 
-- **Opened / reopened:** FixBrief AI reviews the full PR diff (`origin/<base>...<PR head SHA>`) and posts a gated PR review (or a one-line empty-gate note when nothing qualifies). Diffs use the PR head commit, not the synthetic merge `HEAD` that `actions/checkout` lands on for `pull_request` events.
-- **Synchronize (new commits):** it reviews only the new commits (`before...<PR head SHA>`) when that prior SHA is still an ancestor of the new head. Force-push, rebase, or a missing previous head falls back to the full PR diff. The model sees `diff-context-lines` of context; review threads are anchored to GitHub's own PR diff. If every finding already has an unresolved thread and the checklist does not gain items, **no new review is posted**, so the earlier review stays in place.
+- **Opened / reopened:** FixBrief AI reviews the full PR diff (`origin/<base>...<PR head SHA>`) and posts a gated PR review (or a one-line empty-gate note when nothing qualifies). Diffs use the PR head commit, not the synthetic merge `HEAD` that `actions/checkout` lands on for `pull_request` events. The findings are inline threads on the review, whose body carries only what is scoped to that run — the coverage line, the per-file summary, reused-thread notes, a pointer to the summary comment, and the fix-brief link; the PR overview, the open/resolved findings list, and the checklist section go into the one marked PR comment that showed progress while the review ran.
+- **Synchronize (new commits):** it reviews only the new commits (`before...<PR head SHA>`) when that prior SHA is still an ancestor of the new head. Force-push, rebase, or a missing previous head falls back to the full PR diff. The model sees `diff-context-lines` of context; review threads are anchored to GitHub's own PR diff. If every finding already has an unresolved thread and the checklist does not gain items, **no new review is posted**, so the earlier review stays in place. Either way, the PR comment is republished with the latest overview; its Open findings section lists every unresolved FixBrief thread on the PR (earlier runs' included), so an incremental push never shrinks the summary to the last push alone.
 - The review footer names the range (`Reviewed changes since <sha>` vs the full PR) so a partial review is obvious.
-- `create-review` failures fall back to an issue comment built from the gated payload — never the ungated `review.md` dump.
+- `create-review` failures fall back to the same PR comment (overview plus checklist) instead of inline threads.
 
 Limitations: batches are reviewed independently, so problems that span files in different batches can be missed (reference context reduces that for symbol usages, callee bodies, and project rules). The callee lookup is a `git grep` plus a brace-bounded read of the checkout, not an embedding index. Cost scales with PR size; `max-batches` caps it. If **every** batch fails (bad key, wrong model name), the run fails instead of posting an error comment. Incremental synchronize reviews will not re-discover findings that only appear when the whole PR is reviewed together. Symbol extraction is regex-based and language-agnostic.
 

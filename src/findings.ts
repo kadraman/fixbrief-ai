@@ -728,7 +728,7 @@ export function reviewOverviewBody(
     parts.push(
       "### Could not place on a changed file",
       "",
-      "_These findings are in the fix brief, but the file is not part of this pull request diff. They are collected in one checklist comment._",
+      "_These findings are in the fix brief, but the file is not part of this pull request diff. They are collected in the checklist section below._",
       "",
       ...unanchored.map(summaryFindingBullet),
       "",
@@ -738,7 +738,7 @@ export function reviewOverviewBody(
     parts.push(
       "### Over the inline cap",
       "",
-      "_These findings exceeded `max-inline-comments`. They are collected in the checklist comment rather than opened as extra threads._",
+      "_These findings exceeded `max-inline-comments`. They are collected in the checklist section below rather than opened as extra threads._",
       "",
       ...capped.map(summaryFindingBullet),
       "",
@@ -953,6 +953,20 @@ export function renderChecklistBody(items: ChecklistItem[]): string {
     items.map(renderChecklistItem).join("\n\n"),
     "",
   ].join("\n");
+}
+
+/**
+ * The checklist section of a comment body: from the section heading (or the marker
+ * when no heading precedes it) to the end, minus any fix-brief block appended after
+ * it. Agent notes inside items are preserved. Empty when the body has no checklist.
+ */
+export function checklistSectionOf(body: string | undefined): string {
+  if (!body?.includes(CHECKLIST_MARKER)) return "";
+  const markerIndex = body.indexOf(CHECKLIST_MARKER);
+  const headingIndex = body.lastIndexOf("### ", markerIndex);
+  const start = headingIndex >= 0 ? headingIndex : markerIndex;
+  const end = body.indexOf("**Fix brief for an AI assistant:**", start);
+  return (end >= 0 ? body.slice(start, end) : body.slice(start)).trimEnd();
 }
 
 export interface LocationRef {
