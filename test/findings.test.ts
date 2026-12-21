@@ -6,7 +6,7 @@ import {
   parseCategories, parseFindingMarker, parseResponse, parseSkippedEntry, partitionInline,
   payloadHasContent, publishableFindings, qualifiesForFixBrief, qualifiesForInline,
   rankFindings, renderFinding, repairFindingsPrompt, reviewOverviewBody,
-  checklistItemFromFinding, matchByLocation, mergeChecklistBody, mergeChecklistReport, renderChecklistBody, threadFingerprint,
+  checklistItemFromFinding, checklistSectionOf, matchByLocation, mergeChecklistBody, mergeChecklistReport, renderChecklistBody, threadFingerprint,
 } from "../src/findings.ts";
 import { reviewSystemPrompt } from "../src/fixbrief-ai.ts";
 
@@ -570,4 +570,30 @@ test("mergeChecklistReport leaves an unedited item's live report in place", () =
   assert.match(merged, /Reported by the other run\./);
   assert.match(merged, /download fix-brief\.md/);
   assert.doesNotMatch(merged, /<what you fixed/);
+});
+
+test("checklistSectionOf extracts the section, keeps agent notes, and drops the brief block", () => {
+  const first = checklistItemFromFinding(sig({ id: "RB1", title: "First", file: "a.py", line: 1 }) as any);
+  const section = renderChecklistBody([first]).replace(
+    "<what you fixed, or why you skipped this finding>", "fixed in 0e1f2e3",
+  );
+  const comment = [
+    "<!-- fixbrief-ai-progress -->",
+    "## FixBrief AI review",
+    "",
+    "Overview text from an earlier run.",
+    "",
+    section.trimEnd(),
+    "",
+    "**Fix brief for an AI assistant:** [download fix-brief.md](https://example.com/old)",
+    "",
+  ].join("\n");
+  const extracted = checklistSectionOf(comment);
+  assert.ok(extracted.startsWith("### FixBrief findings without a review thread"));
+  assert.match(extracted, /fixed in 0e1f2e3/);
+  assert.match(extracted, /<!-- fixbrief-ai-checklist -->/);
+  assert.ok(!extracted.includes("Overview text"), "the overview must stay out of the section");
+  assert.ok(!extracted.includes("download fix-brief.md"), "the stale brief block must stay out");
+  assert.equal(checklistSectionOf("no checklist here"), "");
+  assert.equal(checklistSectionOf(undefined), "");
 });

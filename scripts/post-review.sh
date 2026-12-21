@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Post the review payload in OUT as review threads, file comments, and at most one checklist comment.
+# Post the review payload in OUT as review threads, file comments, and one PR comment.
+# The single PR comment (the progress comment) later carries the overview and the
+# checklist section; the review itself is submitted with inline threads only.
 # Usage: scripts/post-review.sh OUT_DIR ROOT
 # Env: REPO, PR_NUMBER, HEAD_SHA, GH_TOKEN, and optional PR_ACTION (opened|synchronize|reopened).
-# Writes OUT/post-result.env (posted, pending, review_id), posted-comments.json, and
-# checklist-comment.json when the brief should update that comment.
+# Writes OUT/post-result.env (posted, pending, overview, review_id), posted-comments.json, and
+# checklist-comment.json when the brief should update the single PR comment.
 
 set -euo pipefail
 
@@ -24,6 +26,11 @@ echo "[]" > "$OUT/posted-comments.json"
 echo "[]" > "$OUT/file-comment-failures.json"
 rm -f "$OUT/checklist-comment.json"
 
+PROGRESS_ID=""
+if [ -f "$OUT/progress-comment-id" ]; then
+  PROGRESS_ID="$(cat "$OUT/progress-comment-id")"
+fi
+
 if ! "${NODE[@]}" "$ROOT/src/github-threads.ts" --repo "$REPO" --pr "$PR_NUMBER" --out "$OUT/existing-review.json"; then
   echo "::warning::Could not read existing review threads; posting without dedupe."
   printf '%s\n' '{"threads":[],"checklist":null}' > "$OUT/existing-review.json"
@@ -36,6 +43,7 @@ fi
   --head "$HEAD_SHA" \
   --repo "$REPO" \
   --pr "$PR_NUMBER" \
+  --progress-id "$OUT/progress-comment-id" \
   --pending true
 
 plan_get() {
@@ -44,6 +52,8 @@ plan_get() {
 QUIET="$(plan_get quietReview)"
 LINE_COUNT="$(plan_get lineCount)"
 FILE_COUNT="$(plan_get fileCount)"
+CHECKLIST_BODY="$(node -e 'const fs=require("fs"); const plan=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(plan.body || "")' "$OUT/checklist-plan.json")"
+INCLUDE_CHECKLIST="$(node -e 'const fs=require("fs"); const plan=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(plan.includeInBrief ? "true" : "false")' "$OUT/checklist-plan.json")"
 
 save_review_comments() {
   local id="$1"
@@ -114,78 +124,78 @@ write_checklist_file() {
   ' "$id" "$body_file" "$OUT/checklist-comment.json"
 }
 
+# Publish a body into the single PR comment: PATCH the progress comment when it
+# exists, otherwise create one (already marked) so later steps can reuse it.
+publish_pr_comment() {
+  local body_file="$1"
+  node --input-type=module -e '
+    import { readFileSync, writeFileSync } from "node:fs";
+    writeFileSync(process.argv[2], JSON.stringify({ body: readFileSync(process.argv[1], "utf8") }));
+  ' "$body_file" "$OUT/issue-comment.json"
+  if [ -n "$PROGRESS_ID" ]; then
+    if gh api --method PATCH "repos/$REPO/issues/comments/$PROGRESS_ID" --input "$OUT/issue-comment.json" >/dev/null; then
+      printf '%s\n' "$PROGRESS_ID" > "$OUT/pr-comment-id"
+      return 0
+    fi
+    echo "::warning::Could not update PR comment $PROGRESS_ID."
+    return 1
+  fi
+  local new_id
+  if new_id="$(gh api --method POST "repos/$REPO/issues/$PR_NUMBER/comments" --input "$OUT/issue-comment.json" --jq .id)"; then
+    PROGRESS_ID="$new_id"
+    printf '%s\n' "$PROGRESS_ID" > "$OUT/progress-comment-id"
+    printf '%s\n' "$PROGRESS_ID" > "$OUT/pr-comment-id"
+    return 0
+  fi
+  echo "::warning::Could not create the PR comment."
+  return 1
+}
+
 if [ "$QUIET" = "true" ] && [ "$PR_ACTION" = "synchronize" ]; then
   echo "Nothing new to post on this push; leaving the earlier review in place."
 else
   echo "[]" > "$OUT/file-posted.json"
-  if REVIEW_JSON="$(gh api --method POST "repos/$REPO/pulls/$PR_NUMBER/reviews" --input "$OUT/review-create.json" 2>"$OUT/create-review.err")"; then
-    REVIEW_ID="$(printf '%s' "$REVIEW_JSON" | node --input-type=module -e 'import { readFileSync } from "node:fs"; console.log(JSON.parse(readFileSync(0,"utf8")).id || "")')"
-    POSTED=true
-    PENDING=true
-    echo "Created pending review ${REVIEW_ID} with ${LINE_COUNT} line comment(s) and ${FILE_COUNT} file comment(s) to add."
-    if [ "$FILE_COUNT" != "0" ]; then
-      post_file_comments
+  if [ "$LINE_COUNT" != "0" ]; then
+    if REVIEW_JSON="$(gh api --method POST "repos/$REPO/pulls/$PR_NUMBER/reviews" --input "$OUT/review-create.json" 2>"$OUT/create-review.err")"; then
+      REVIEW_ID="$(printf '%s' "$REVIEW_JSON" | node --input-type=module -e 'import { readFileSync } from "node:fs"; console.log(JSON.parse(readFileSync(0,"utf8")).id || "")')"
+      POSTED=true
+      PENDING=true
+      echo "Created pending review ${REVIEW_ID} with ${LINE_COUNT} line comment(s) and ${FILE_COUNT} file comment(s) to add."
+      save_review_comments "$REVIEW_ID"
+    else
+      detail=""
+      if [ -s "$OUT/create-review.err" ]; then detail="$(tr '\n' ' ' < "$OUT/create-review.err")"; fi
+      echo "::warning::create-review failed${detail:+: $detail}. Posting the overview as the single PR comment instead."
+      "${NODE[@]}" "$ROOT/src/post-plan.ts" fallback --payload "$OUT/deduped-payload.json" --out "$OUT/comment.md"
+      FALLBACK=true
     fi
+  else
+    echo "No line comments to post; the overview will be published as the single PR comment."
+  fi
+  if [ "$FALLBACK" != "true" ] && [ "$FILE_COUNT" != "0" ]; then
+    post_file_comments
     if [ "$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).length))' "$OUT/file-comment-failures.json")" != "0" ]; then
       "${NODE[@]}" "$ROOT/src/post-plan.ts" absorb \
         --out-dir "$OUT" \
         --failures "$OUT/file-comment-failures.json" \
         --existing "$OUT/existing-review.json" \
         --head "$HEAD_SHA" \
+        --progress-id "$OUT/progress-comment-id" \
         --pending true
-    fi
-    save_review_comments "$REVIEW_ID"
-  else
-    detail=""
-    if [ -s "$OUT/create-review.err" ]; then detail="$(tr '\n' ' ' < "$OUT/create-review.err")"; fi
-    echo "::warning::create-review failed${detail:+: $detail}. Posting one issue comment instead of per-finding comments."
-    "${NODE[@]}" "$ROOT/src/post-plan.ts" fallback --payload "$OUT/deduped-payload.json" --out "$OUT/comment.md"
-    node --input-type=module -e '
-      import { readFileSync, writeFileSync } from "node:fs";
-      writeFileSync(process.argv[2], JSON.stringify({ body: readFileSync(process.argv[1], "utf8") }));
-    ' "$OUT/comment.md" "$OUT/issue-comment.json"
-    if RESP="$(gh api --method POST "repos/$REPO/issues/$PR_NUMBER/comments" --input "$OUT/issue-comment.json")"; then
-      COMMENT_ID="$(printf '%s' "$RESP" | node --input-type=module -e 'import { readFileSync } from "node:fs"; console.log(JSON.parse(readFileSync(0,"utf8")).id || "")')"
-      write_checklist_file "$COMMENT_ID" "$OUT/comment.md"
-      FALLBACK=true
-      echo "Posted one fallback issue comment ${COMMENT_ID}. The fix-brief link will be added after the artifact is uploaded."
-    else
-      FALLBACK=true
-      echo "::warning::Could not post the fallback issue comment."
+      CHECKLIST_BODY="$(node -e 'const fs=require("fs"); const plan=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(plan.body || "")' "$OUT/checklist-plan.json")"
     fi
   fi
-fi
-
-if [ "$FALLBACK" != "true" ]; then
-  CHECKLIST_ACTION="$(node -e 'const plan=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(plan.action || "skip")' "$OUT/checklist-plan.json")"
-  INCLUDE="$(node -e 'const plan=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(plan.includeInBrief ? "true" : "false")' "$OUT/checklist-plan.json")"
-  CHECKLIST_ID="$(node -e 'const plan=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(plan.commentId ? String(plan.commentId) : "")' "$OUT/checklist-plan.json")"
-  node -e 'const fs=require("fs"); const plan=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); fs.writeFileSync(process.argv[2], plan.body || "")' "$OUT/checklist-plan.json" "$OUT/checklist-body.md"
-  if [ "$CHECKLIST_ACTION" = "create" ]; then
-    node --input-type=module -e '
-      import { readFileSync, writeFileSync } from "node:fs";
-      writeFileSync(process.argv[2], JSON.stringify({ body: readFileSync(process.argv[1], "utf8") }));
-    ' "$OUT/checklist-body.md" "$OUT/issue-comment.json"
-    if RESP="$(gh api --method POST "repos/$REPO/issues/$PR_NUMBER/comments" --input "$OUT/issue-comment.json")"; then
-      CHECKLIST_ID="$(printf '%s' "$RESP" | node --input-type=module -e 'import { readFileSync } from "node:fs"; console.log(JSON.parse(readFileSync(0,"utf8")).id || "")')"
-      write_checklist_file "$CHECKLIST_ID" "$OUT/checklist-body.md"
-      echo "Posted checklist comment ${CHECKLIST_ID}."
-    else
-      echo "::warning::Could not post the checklist comment."
-    fi
-  elif [ "$CHECKLIST_ACTION" = "update" ] && [ -n "$CHECKLIST_ID" ]; then
-    node --input-type=module -e '
-      import { readFileSync, writeFileSync } from "node:fs";
-      writeFileSync(process.argv[2], JSON.stringify({ body: readFileSync(process.argv[1], "utf8") }));
-    ' "$OUT/checklist-body.md" "$OUT/issue-comment.json"
-    if gh api --method PATCH "repos/$REPO/issues/comments/$CHECKLIST_ID" --input "$OUT/issue-comment.json" >/dev/null; then
-      write_checklist_file "$CHECKLIST_ID" "$OUT/checklist-body.md"
-      echo "Updated checklist comment ${CHECKLIST_ID}."
-    else
-      echo "::warning::Could not update the checklist comment."
-    fi
-  elif [ "$INCLUDE" = "true" ] && [ -n "$CHECKLIST_ID" ]; then
-    write_checklist_file "$CHECKLIST_ID" "$OUT/checklist-body.md"
+  if [ "$FALLBACK" = "true" ]; then
+    # The overview comment also carries the checklist; attach-replies edits this comment.
+    "${NODE[@]}" "$ROOT/src/post-plan.ts" overview --body "$OUT/comment.md" \
+      --progress-id "$OUT/progress-comment-id" --out "$OUT/overview-comment.json"
+    node -e 'const fs=require("fs"); const row=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); fs.writeFileSync(process.argv[2], row.body)' "$OUT/overview-comment.json" "$OUT/fallback-body.md"
+    publish_pr_comment "$OUT/fallback-body.md"
+    write_checklist_file "$PROGRESS_ID" "$OUT/comment.md"
+    echo "Published the overview as the single PR comment ${PROGRESS_ID}."
+  elif [ "$INCLUDE_CHECKLIST" = "true" ] && [ -n "$CHECKLIST_BODY" ]; then
+    printf '%s' "$CHECKLIST_BODY" > "$OUT/checklist-body.md"
+    write_checklist_file "$PROGRESS_ID" "$OUT/checklist-body.md"
   fi
 fi
 
@@ -207,6 +217,7 @@ node --input-type=module -e '
   echo "posted=$POSTED"
   echo "pending=$PENDING"
   echo "fallback=$FALLBACK"
+  echo "overview=true"
   echo "review_id=$REVIEW_ID"
 } > "$OUT/post-result.env"
 echo "Post step finished (posted=$POSTED pending=$PENDING review=$REVIEW_ID)."

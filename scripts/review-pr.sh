@@ -121,6 +121,21 @@ if ! gh pr diff "$PR" ${GH_REPO[@]+"${GH_REPO[@]}"} > "$OUT/pr.diff" 2> "$OUT/gh
 fi
 echo "  diff: $(wc -c < "$OUT/pr.diff" | tr -d ' ') bytes"
 
+# --post keeps one marked PR comment (progress while running, then the review
+# overview), exactly like the GitHub Action.
+if [ "$POST" -eq 1 ] && [ "$DRY" -eq 0 ]; then
+  if [ -z "${GH_TOKEN:-}" ]; then
+    GH_TOKEN="$(gh auth token 2>/dev/null || true)"
+    export GH_TOKEN
+  fi
+  if REPO="$REPO" PR_NUMBER="$PR" OUT_DIR="$OUT" RUN_URL="" \
+    bash "$ROOT/scripts/progress-comment.sh" 2>/dev/null; then
+    export FIXBRIEF_PROGRESS_COMMENT_FILE="$OUT/progress-comment-id"
+  else
+    echo "  warning: could not create the progress comment; the overview will be posted as a new comment"
+  fi
+fi
+
 ARGS=(--diff "$OUT/pr.diff" --out-dir "$OUT"
       --title "$TITLE" --body "$BODY" --pr "$PR" --repo "$REPO" --head "$HEAD" --base "$BASE")
 [ "$DRY" -eq 0 ] || ARGS+=(--dry-run)
@@ -145,9 +160,9 @@ echo "Review:     $OUT/review.md"
 if [ "$POST" -eq 1 ]; then
   [ -s "$OUT/review-payload.json" ] || die "review-payload.json is missing; cannot post"
 
-  # Same posting path as the GitHub Action: threads, file comments, one checklist.
-  # opened (not synchronize) so an explicit --post still publishes a review when
-  # every finding already has an open thread.
+  # Same posting path as the GitHub Action: threads, file comments, and the one
+  # marked PR comment. opened (not synchronize) so an explicit --post still
+  # publishes a review when every finding already has an open thread.
   echo "Posting the review..."
   REPO="$REPO" PR_NUMBER="$PR" PR_ACTION=opened HEAD_SHA="${HEAD_SHA:-}" \
     bash "$ROOT/scripts/post-review.sh" "$OUT" "$ROOT"
@@ -184,55 +199,50 @@ if [ "$POST" -eq 1 ]; then
     printf '%s\n' "$BRIEF_URL" > "$OUT/fix-brief-url.txt"
     echo "Fix brief gist: $BRIEF_URL"
   fi
+
+  # Publish the single PR comment (overview + checklist + fix-brief link), then
+  # submit the review with its inline threads and no summary body.
+  PAYLOAD="$OUT/deduped-payload.json"
+  [ -f "$PAYLOAD" ] || PAYLOAD="$OUT/review-payload.json"
+  OVERVIEW_ARGS=(--brief-url "${BRIEF_URL:-}")
+  if [ -n "$REVIEW_ID" ] || [ ! -f "$OUT/comment.md" ]; then
+    OVERVIEW_ARGS+=(--payload "$PAYLOAD" --checklist "$OUT/checklist-plan.json")
+  else
+    # create-review failed; comment.md already holds the overview and the checklist.
+    OVERVIEW_ARGS+=(--body "$OUT/comment.md")
+  fi
+  COMMENT_ID_FILE="$OUT/pr-comment-id"
+  if [ ! -f "$COMMENT_ID_FILE" ]; then COMMENT_ID_FILE="$OUT/progress-comment-id"; fi
+  node --experimental-strip-types "$ROOT/src/post-plan.ts" overview \
+    "${OVERVIEW_ARGS[@]}" --progress-id "$COMMENT_ID_FILE" --out "$OUT/overview-comment.json"
+  node --input-type=module -e '
+    import { readFileSync, writeFileSync } from "node:fs";
+    const row = JSON.parse(readFileSync(process.argv[1], "utf8"));
+    writeFileSync(process.argv[2], row.body);
+    if (row.id) writeFileSync(process.argv[3], String(row.id));
+  ' "$OUT/overview-comment.json" "$OUT/overview-body.md" "$OUT/pr-comment-id"
+  node --input-type=module -e '
+    import { readFileSync, writeFileSync } from "node:fs";
+    writeFileSync(process.argv[2], JSON.stringify({ body: readFileSync(process.argv[1], "utf8") }));
+  ' "$OUT/overview-body.md" "$OUT/issue-comment.json"
+  COMMENT_ID=""
+  if [ -f "$OUT/pr-comment-id" ]; then COMMENT_ID="$(cat "$OUT/pr-comment-id")"; fi
+  if [ -n "$COMMENT_ID" ]; then
+    gh api --method PATCH "repos/$REPO/issues/comments/$COMMENT_ID" --input "$OUT/issue-comment.json" >/dev/null \
+      || echo "warning: could not update the review comment $COMMENT_ID"
+    echo "Updated the review comment $COMMENT_ID."
+  else
+    COMMENT_ID="$(gh api --method POST "repos/$REPO/issues/$PR/comments" --input "$OUT/issue-comment.json" --jq .id)"
+    printf '%s\n' "$COMMENT_ID" > "$OUT/pr-comment-id"
+    echo "Posted the review comment $COMMENT_ID."
+  fi
   if [ -n "$REVIEW_ID" ]; then
-    PAYLOAD="$OUT/deduped-payload.json"
-    [ -f "$PAYLOAD" ] || PAYLOAD="$OUT/review-payload.json"
-    CHECKLIST_URL=""
-    if [ -f "$OUT/checklist-comment.json" ]; then
-      CHECKLIST_ID="$(node -e 'const row=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(row.id?String(row.id):"")' "$OUT/checklist-comment.json")"
-      if [ -n "$CHECKLIST_ID" ]; then
-        CHECKLIST_URL="https://github.com/${REPO}/pull/${PR}#issuecomment-${CHECKLIST_ID}"
-      fi
-    fi
-    SUBMIT="$OUT/review-submit.json"
-    node --experimental-strip-types --input-type=module -e '
-      import { readFileSync, writeFileSync } from "node:fs";
-      import { pathToFileURL } from "node:url";
-      const { appendBriefDownloadLink, appendChecklistLink } = await import(pathToFileURL(process.argv[4]).href);
-      const payload = JSON.parse(readFileSync(process.argv[1], "utf8"));
-      let body = payload.body;
-      const checklistUrl = process.argv[5];
-      const briefUrl = process.argv[2];
-      if (checklistUrl) body = appendChecklistLink(body, checklistUrl);
-      if (briefUrl) body = appendBriefDownloadLink(body, briefUrl);
-      writeFileSync(process.argv[3], JSON.stringify({ body, event: "COMMENT" }));
-    ' "$PAYLOAD" "${BRIEF_URL:-}" "$SUBMIT" "$ROOT/src/attach-replies.ts" "${CHECKLIST_URL:-}"
-    gh api --method POST "repos/$REPO/pulls/$PR/reviews/$REVIEW_ID/events" --input "$SUBMIT" >/dev/null \
-      || echo "warning: could not submit the pending review"
-  elif [ -f "$OUT/comment.md" ]; then
-    node --experimental-strip-types --input-type=module -e '
-      import { readFileSync, writeFileSync } from "node:fs";
-      import { pathToFileURL } from "node:url";
-      const { appendBriefDownloadLink } = await import(pathToFileURL(process.argv[3]).href);
-      let body = readFileSync(process.argv[1], "utf8");
-      const briefUrl = process.argv[2];
-      if (briefUrl) body = appendBriefDownloadLink(body, briefUrl);
-      writeFileSync(process.argv[1], body.endsWith("\n") ? body : body + "\n");
-    ' "$OUT/comment.md" "${BRIEF_URL:-}" "$ROOT/src/attach-replies.ts"
-    CHECKLIST_ID=""
-    if [ -f "$OUT/checklist-comment.json" ]; then
-      CHECKLIST_ID="$(node -e 'const row=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(row.id?String(row.id):"")' "$OUT/checklist-comment.json")"
-    fi
-    if [ -n "$CHECKLIST_ID" ]; then
-      node --input-type=module -e '
-        import { readFileSync, writeFileSync } from "node:fs";
-        writeFileSync(process.argv[2], JSON.stringify({ body: readFileSync(process.argv[1], "utf8") }));
-      ' "$OUT/comment.md" "$OUT/issue-comment.json"
-      gh api --method PATCH "repos/$REPO/issues/comments/$CHECKLIST_ID" --input "$OUT/issue-comment.json" >/dev/null \
-        || echo "warning: could not add the fix-brief link to the fallback comment"
+    printf '{"event":"COMMENT"}\n' > "$OUT/review-submit.json"
+    if gh api --method POST "repos/$REPO/pulls/$PR/reviews/$REVIEW_ID/events" --input "$OUT/review-submit.json" >/dev/null; then
+      echo "Submitted review $REVIEW_ID with its inline threads."
     else
-      gh pr comment "$PR" --repo "$REPO" --body-file "$OUT/comment.md" \
-        || echo "warning: could not post the fallback comment"
+      echo "warning: could not submit the pending review; deleting it (findings are in the review comment)"
+      gh api --method DELETE "repos/$REPO/pulls/$PR/reviews/$REVIEW_ID" >/dev/null || true
     fi
   fi
   echo "Posted the review to $URL"

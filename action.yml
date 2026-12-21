@@ -239,9 +239,10 @@ runs:
         set -euo pipefail
         OUT="$RUNNER_TEMP/fixbrief-ai"
         # Hold the review pending by omitting event (the string PENDING is HTTP 422).
-        # GitHub's conversation page keeps the body from submit time and does not
-        # show a link added by editing the review later. A failed create-review
-        # sets fallback so the overview is posted after the fix-brief link exists.
+        # The review is submitted later with its inline threads and no summary body;
+        # the overview, checklist, and fix-brief link go into the single PR comment
+        # once the artifact URL exists. A failed create-review sets fallback so the
+        # overview is published from comment.md instead.
         HEAD_SHA="${{ github.event.pull_request.head.sha }}" \
           PR_ACTION="$PR_ACTION" \
           bash "$ACTION_PATH/scripts/post-review.sh" "$OUT" "$ACTION_PATH"
@@ -252,6 +253,7 @@ runs:
         echo "posted=$posted" >> "$GITHUB_OUTPUT"
         echo "pending=$pending" >> "$GITHUB_OUTPUT"
         echo "fallback=${fallback:-false}" >> "$GITHUB_OUTPUT"
+        echo "overview=${overview:-false}" >> "$GITHUB_OUTPUT"
         echo "review_id=$review_id" >> "$GITHUB_OUTPUT"
 
     - name: Attach fix-brief report-back
@@ -287,8 +289,8 @@ runs:
         path: ${{ steps.review.outputs.brief_path }}
         retention-days: 14
 
-    - name: Submit review with fix-brief link
-      if: ${{ !cancelled() && (steps.post.outputs.pending == 'true' || steps.post.outputs.fallback == 'true') }}
+    - name: Publish the single review comment and submit the review
+      if: ${{ !cancelled() && steps.post.outputs.overview == 'true' }}
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
@@ -300,86 +302,58 @@ runs:
         BRIEF_URL: ${{ steps.upload.outputs.artifact-url }}
       run: |
         set -euo pipefail
-        # The conversation page shows the body from this submit call. A later PUT
-        # updates the API and leaves the page on the original text.
+        # The overview, the checklist section, and the fix-brief link share the one
+        # marked PR comment (the progress comment). The review itself is submitted
+        # with its inline threads and no summary body.
         OUT="$RUNNER_TEMP/fixbrief-ai"
-        SUBMIT="$OUT/review-submit.json"
-        COMMENT="$OUT/comment.md"
         PAYLOAD="$OUT/deduped-payload.json"
         if [ ! -f "$PAYLOAD" ]; then PAYLOAD="$REVIEW_PAYLOAD"; fi
-        CHECKLIST_URL=""
-        CHECKLIST_ID=""
-        if [ -f "$OUT/checklist-comment.json" ]; then
-          CHECKLIST_ID="$(node -e 'const row=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.stdout.write(row.id?String(row.id):"")' "$OUT/checklist-comment.json")"
-          if [ -n "$CHECKLIST_ID" ]; then
-            CHECKLIST_URL="https://github.com/${REPO}/pull/${PR_NUMBER}#issuecomment-${CHECKLIST_ID}"
-          fi
-        fi
-        link_note() {
-          if [ -n "${BRIEF_URL:-}" ]; then
-            echo "$1 with the fix-brief link."
-          else
-            echo "::warning::$1 without a fix-brief link (artifact URL missing)."
-          fi
-        }
-        # Create-review failed and the overview is already one issue comment. Add the
-        # download link with a PATCH so the report-back brief can keep that comment id.
-        if [ -z "${REVIEW_ID:-}" ]; then
-          if [ ! -f "$COMMENT" ]; then
-            echo "::warning::Create-review failed and no fallback body was written."
-            exit 1
-          fi
-          node --experimental-strip-types --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            import { pathToFileURL } from "node:url";
-            const { appendBriefDownloadLink } = await import(pathToFileURL(process.argv[3]).href);
-            let body = readFileSync(process.argv[1], "utf8");
-            const briefUrl = process.argv[2];
-            if (briefUrl) body = appendBriefDownloadLink(body, briefUrl);
-            writeFileSync(process.argv[1], body.endsWith("\n") ? body : body + "\n");
-          ' "$COMMENT" "${BRIEF_URL:-}" "$ACTION_PATH/src/attach-replies.ts"
-          if [ -n "$CHECKLIST_ID" ]; then
-            node --input-type=module -e '
-              import { readFileSync, writeFileSync } from "node:fs";
-              writeFileSync(process.argv[2], JSON.stringify({ body: readFileSync(process.argv[1], "utf8") }));
-            ' "$COMMENT" "$OUT/issue-comment.json"
-            gh api --method PATCH "repos/$REPO/issues/comments/$CHECKLIST_ID" --input "$OUT/issue-comment.json" >/dev/null
-            link_note "Updated overview comment"
-          else
-            gh pr comment "$PR_NUMBER" --body-file "$COMMENT"
-            link_note "Posted overview comment"
-          fi
-          exit 0
-        fi
-        node --experimental-strip-types --input-type=module -e '
-          import { readFileSync, writeFileSync } from "node:fs";
-          import { pathToFileURL } from "node:url";
-          const { appendBriefDownloadLink, appendChecklistLink } = await import(pathToFileURL(process.argv[5]).href);
-          const payload = JSON.parse(readFileSync(process.argv[1], "utf8"));
-          const briefUrl = process.argv[2];
-          const checklistUrl = process.argv[6];
-          let body = payload.body;
-          if (checklistUrl) body = appendChecklistLink(body, checklistUrl);
-          if (briefUrl) body = appendBriefDownloadLink(body, briefUrl);
-          writeFileSync(process.argv[3], JSON.stringify({ body, event: "COMMENT" }));
-          const parts = [body.trimEnd()];
-          for (const comment of payload.comments || []) {
-            parts.push("", "---", "", `**\`${comment.path}:${comment.line ?? ""}\`**`, "", comment.body);
-          }
-          for (const comment of payload.fileComments || []) {
-            parts.push("", "---", "", `**\`${comment.path}\`**`, "", comment.body);
-          }
-          writeFileSync(process.argv[4], parts.join("\n") + "\n");
-        ' "$PAYLOAD" "${BRIEF_URL:-}" "$SUBMIT" "$COMMENT" "$ACTION_PATH/src/attach-replies.ts" "${CHECKLIST_URL}"
-        if gh api --method POST "repos/$REPO/pulls/$PR_NUMBER/reviews/$REVIEW_ID/events" --input "$SUBMIT" >"$OUT/submit.out" 2>"$OUT/submit.err"; then
-          link_note "Submitted review $REVIEW_ID"
+        COMMENT_ID_FILE="$OUT/pr-comment-id"
+        if [ ! -f "$COMMENT_ID_FILE" ]; then COMMENT_ID_FILE="$OUT/progress-comment-id"; fi
+        OVERVIEW_ARGS=(--brief-url "${BRIEF_URL:-}" --progress-id "$COMMENT_ID_FILE" --out "$OUT/overview-comment.json")
+        if [ -z "${REVIEW_ID:-}" ] && [ -f "$OUT/comment.md" ]; then
+          # create-review failed; comment.md already holds the overview and the checklist.
+          node --experimental-strip-types "$ACTION_PATH/src/post-plan.ts" overview \
+            --body "$OUT/comment.md" "${OVERVIEW_ARGS[@]}"
         else
-          detail="$(tr '\n' ' ' < "$OUT/submit.err")"
-          body="$(tr '\n' ' ' < "$OUT/submit.out")"
-          echo "::warning::Could not submit the pending review (${detail:-$body}); posting the overview as an issue comment."
-          gh pr comment "$PR_NUMBER" --body-file "$COMMENT"
-          gh api --method DELETE "repos/$REPO/pulls/$PR_NUMBER/reviews/$REVIEW_ID" >/dev/null || true
-          link_note "Posted overview comment"
+          node --experimental-strip-types "$ACTION_PATH/src/post-plan.ts" overview \
+            --payload "$PAYLOAD" --checklist "$OUT/checklist-plan.json" "${OVERVIEW_ARGS[@]}"
+        fi
+        node --input-type=module -e '
+          import { readFileSync, writeFileSync } from "node:fs";
+          const row = JSON.parse(readFileSync(process.argv[1], "utf8"));
+          writeFileSync(process.argv[2], row.body);
+          if (row.id) writeFileSync(process.argv[3], String(row.id));
+        ' "$OUT/overview-comment.json" "$OUT/overview-body.md" "$OUT/pr-comment-id"
+        node --input-type=module -e '
+          import { readFileSync, writeFileSync } from "node:fs";
+          writeFileSync(process.argv[2], JSON.stringify({ body: readFileSync(process.argv[1], "utf8") }));
+        ' "$OUT/overview-body.md" "$OUT/issue-comment.json"
+        COMMENT_ID=""
+        if [ -f "$OUT/pr-comment-id" ]; then COMMENT_ID="$(cat "$OUT/pr-comment-id")"; fi
+        if [ -n "$COMMENT_ID" ]; then
+          if gh api --method PATCH "repos/$REPO/issues/comments/$COMMENT_ID" --input "$OUT/issue-comment.json" >/dev/null; then
+            echo "Updated the review comment $COMMENT_ID."
+          else
+            echo "::warning::Could not update review comment $COMMENT_ID; posting a new comment instead."
+            COMMENT_ID="$(gh api --method POST "repos/$REPO/issues/$PR_NUMBER/comments" --input "$OUT/issue-comment.json" --jq .id)"
+            printf '%s\n' "$COMMENT_ID" > "$OUT/pr-comment-id"
+          fi
+        else
+          COMMENT_ID="$(gh api --method POST "repos/$REPO/issues/$PR_NUMBER/comments" --input "$OUT/issue-comment.json" --jq .id)"
+          printf '%s\n' "$COMMENT_ID" > "$OUT/pr-comment-id"
+          echo "Posted the review comment $COMMENT_ID."
+        fi
+        touch "$OUT/overview-posted"
+        if [ -n "${REVIEW_ID:-}" ]; then
+          printf '{"event":"COMMENT"}\n' > "$OUT/review-submit.json"
+          if gh api --method POST "repos/$REPO/pulls/$PR_NUMBER/reviews/$REVIEW_ID/events" --input "$OUT/review-submit.json" >"$OUT/submit.out" 2>"$OUT/submit.err"; then
+            echo "Submitted review $REVIEW_ID with its inline threads."
+          else
+            detail="$(tr '\n' ' ' < "$OUT/submit.err")"
+            echo "::warning::Could not submit the pending review (${detail}); deleting it. The findings are in the review comment."
+            gh api --method DELETE "repos/$REPO/pulls/$PR_NUMBER/reviews/$REVIEW_ID" >/dev/null || true
+          fi
         fi
 
     - name: Upload debug artifacts
@@ -410,6 +384,8 @@ runs:
         set -euo pipefail
         id="$(cat "$OUT_DIR/progress-comment-id" 2>/dev/null || true)"
         if [ -z "$id" ]; then exit 0; fi
+        # The single PR comment already carries the full review; do not overwrite it.
+        if [ -f "$OUT_DIR/overview-posted" ]; then exit 0; fi
         if [ "$JOB_STATUS" = "success" ]; then
           body="$(
             cat <<EOF

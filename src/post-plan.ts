@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 /** Turn a review payload plus existing threads into the files the poster uploads. */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  createReviewRequest, fileCommentRequest, renderChecklistBody,
+  checklistSectionOf, createReviewRequest, fileCommentRequest, renderChecklistBody,
   type ChecklistItem, type GitHubReviewPayload,
 } from "./findings.ts";
-import { absorbFileCommentFailures, dedupeThreads, type DedupeResult, type ExistingThread } from "./thread-dedupe.ts";
+import { absorbFileCommentFailures, dedupeThreads, type DedupeResult, type ExistingChecklist, type ExistingThread } from "./thread-dedupe.ts";
+import { PROGRESS_MARKER } from "./progress.ts";
+import { appendBriefDownloadLink } from "./attach-replies.ts";
 
 interface ExistingReview {
   threads?: ExistingThread[];
@@ -37,7 +39,9 @@ function requireArg(name: string, args: string[]): string {
   return value;
 }
 
-function writePlan(outDir: string, result: DedupeResult, head: string, pending: boolean, writeReused = true): void {
+function writePlan(outDir: string, result: DedupeResult, head: string, pending: boolean, writeReused = true,
+  progressId?: number,
+): void {
   const review = createReviewRequest(result.payload, pending);
   const jobs: FileCommentJob[] = result.payload.fileComments.map((comment) => ({
     request: fileCommentRequest(comment, head),
@@ -48,7 +52,7 @@ function writePlan(outDir: string, result: DedupeResult, head: string, pending: 
   writeFileSync(join(outDir, "file-comment-jobs.json"), JSON.stringify(jobs, null, 2));
   writeFileSync(join(outDir, "checklist-plan.json"), JSON.stringify({
     action: result.checklistAction,
-    commentId: result.checklistCommentId ?? null,
+    commentId: progressId ?? result.checklistCommentId ?? null,
     body: result.checklistBody,
     includeInBrief: result.includeChecklist,
   }, null, 2));
@@ -67,6 +71,19 @@ function writePlan(outDir: string, result: DedupeResult, head: string, pending: 
   }, null, 2));
 }
 
+/** The checklist section of an existing comment, so a rebuilt overview keeps agent notes. */
+function existingChecklistSection(checklist: ExistingChecklist | null | undefined): ExistingChecklist | undefined {
+  if (!checklist) return undefined;
+  return { id: checklist.id, body: checklistSectionOf(checklist.body) };
+}
+
+/** The progress comment id, when the progress step managed to create or reuse one. */
+function readProgressId(path: string | undefined): number | undefined {
+  if (!path || !existsSync(path)) return undefined;
+  const id = Number.parseInt(readFileSync(path, "utf8").trim(), 10);
+  return Number.isFinite(id) && id > 0 ? id : undefined;
+}
+
 function plan(args: string[]): void {
   const outDir = requireArg("--out-dir", args);
   const payload = readJson<GitHubReviewPayload>(requireArg("--payload", args));
@@ -78,10 +95,10 @@ function plan(args: string[]): void {
   const result = dedupeThreads(
     payload,
     existing.threads ?? [],
-    existing.checklist ?? undefined,
+    existingChecklistSection(existing.checklist),
     { repo: arg("--repo", args), pr: arg("--pr", args), actor: existing.actor ?? undefined },
   );
-  writePlan(outDir, result, arg("--head", args) ?? "", pending);
+  writePlan(outDir, result, arg("--head", args) ?? "", pending, true, readProgressId(arg("--progress-id", args)));
 }
 
 function absorb(args: string[]): void {
@@ -103,13 +120,14 @@ function absorb(args: string[]): void {
   };
   const existingPath = arg("--existing", args);
   const existing = existingPath ? readJson<ExistingReview>(existingPath) : {};
-  const result = absorbFileCommentFailures(current, failures, existing.checklist ?? undefined);
+  const result = absorbFileCommentFailures(current, failures, existingChecklistSection(existing.checklist));
   // The review was already created before failures were known. quietReview stays about
   // whether that create should have been skipped: no remaining threads and no checklist change.
   result.quietReview = result.payload.comments.length === 0
     && result.payload.fileComments.length === 0
     && result.checklistAction === "skip";
-  writePlan(outDir, result, arg("--head", args) ?? "", arg("--pending", args) !== "false", false);
+  writePlan(outDir, result, arg("--head", args) ?? "", arg("--pending", args) !== "false", false,
+    readProgressId(arg("--progress-id", args)));
 }
 
 /** One issue comment used when create-review fails. Includes the checklist marker when there are findings. */
@@ -130,13 +148,51 @@ function fallback(args: string[]): void {
   writeFileSync(requireArg("--out", args), fallbackIssueBody(payload));
 }
 
+/**
+ * Body of the single PR comment that carries the overview (and the checklist section).
+ * Starts with the progress marker so the next run reuses this comment.
+ */
+export function overviewCommentBody(input: {
+  body: string;
+  checklist?: string;
+  briefUrl?: string;
+}): string {
+  let full = `${PROGRESS_MARKER}\n${input.body.trimEnd()}`;
+  if (input.checklist?.trim()) full += `\n\n${input.checklist.trim()}`;
+  if (input.briefUrl) full = appendBriefDownloadLink(full, input.briefUrl).trimEnd();
+  return `${full}\n`;
+}
+
+/**
+ * Assemble overview-comment.json: the progress comment id (when known) plus the
+ * body the poster PATCHes into it (or posts as a new comment when the id is missing).
+ */
+function overview(args: string[]): void {
+  const bodyPath = arg("--body", args);
+  const payloadPath = arg("--payload", args);
+  if (!bodyPath && !payloadPath) throw new Error("overview requires --payload or --body");
+  const rawBody = bodyPath
+    ? readFileSync(bodyPath, "utf8")
+    : readJson<GitHubReviewPayload>(payloadPath!).body;
+  const checklistPath = arg("--checklist", args);
+  const checklistBody = checklistPath ? readJson<{ body?: string }>(checklistPath).body ?? "" : "";
+  const body = overviewCommentBody({
+    body: rawBody,
+    checklist: checklistBody,
+    briefUrl: arg("--brief-url", args),
+  });
+  const id = readProgressId(arg("--progress-id", args));
+  writeFileSync(requireArg("--out", args), JSON.stringify({ ...(id ? { id } : {}), body }, null, 2));
+}
+
 function main(): void {
   const args = process.argv.slice(2);
   const command = args[0];
   if (command === "plan") plan(args.slice(1));
   else if (command === "absorb") absorb(args.slice(1));
   else if (command === "fallback") fallback(args.slice(1));
-  else throw new Error("usage: post-plan.ts plan|absorb|fallback ...");
+  else if (command === "overview") overview(args.slice(1));
+  else throw new Error("usage: post-plan.ts plan|absorb|fallback|overview ...");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
