@@ -310,40 +310,48 @@ runs:
         if [ ! -f "$PAYLOAD" ]; then PAYLOAD="$REVIEW_PAYLOAD"; fi
         COMMENT_ID_FILE="$OUT/pr-comment-id"
         if [ ! -f "$COMMENT_ID_FILE" ]; then COMMENT_ID_FILE="$OUT/progress-comment-id"; fi
-        OVERVIEW_ARGS=(--brief-url "${BRIEF_URL:-}" --progress-id "$COMMENT_ID_FILE" --out "$OUT/overview-comment.json")
-        if [ -z "${REVIEW_ID:-}" ] && [ -f "$OUT/comment.md" ]; then
-          # create-review failed; comment.md already holds the overview and the checklist.
-          node --experimental-strip-types "$ACTION_PATH/src/post-plan.ts" overview \
-            --body "$OUT/comment.md" "${OVERVIEW_ARGS[@]}"
-        else
-          node --experimental-strip-types "$ACTION_PATH/src/post-plan.ts" overview \
-            --payload "$PAYLOAD" --checklist "$OUT/checklist-plan.json" "${OVERVIEW_ARGS[@]}"
-        fi
-        node --input-type=module -e '
-          import { readFileSync, writeFileSync } from "node:fs";
-          const row = JSON.parse(readFileSync(process.argv[1], "utf8"));
-          writeFileSync(process.argv[2], row.body);
-          if (row.id) writeFileSync(process.argv[3], String(row.id));
-        ' "$OUT/overview-comment.json" "$OUT/overview-body.md" "$OUT/pr-comment-id"
-        node --input-type=module -e '
-          import { readFileSync, writeFileSync } from "node:fs";
-          writeFileSync(process.argv[2], JSON.stringify({ body: readFileSync(process.argv[1], "utf8") }));
-        ' "$OUT/overview-body.md" "$OUT/issue-comment.json"
-        COMMENT_ID=""
-        if [ -f "$OUT/pr-comment-id" ]; then COMMENT_ID="$(cat "$OUT/pr-comment-id")"; fi
-        if [ -n "$COMMENT_ID" ]; then
-          if gh api --method PATCH "repos/$REPO/issues/comments/$COMMENT_ID" --input "$OUT/issue-comment.json" >/dev/null; then
-            echo "Updated the review comment $COMMENT_ID."
+
+        build_overview() {
+          local extra="${1:-}"
+          local args=(--brief-url "${BRIEF_URL:-}" --progress-id "$COMMENT_ID_FILE" --out "$OUT/overview-comment.json")
+          if [ -z "${REVIEW_ID:-}" ] && [ -f "$OUT/comment.md" ]; then
+            # create-review failed; comment.md already holds the overview and the checklist.
+            node --experimental-strip-types "$ACTION_PATH/src/post-plan.ts" overview \
+              --body "$OUT/comment.md" "${args[@]}"
           else
-            echo "::warning::Could not update review comment $COMMENT_ID; posting a new comment instead."
-            COMMENT_ID="$(gh api --method POST "repos/$REPO/issues/$PR_NUMBER/comments" --input "$OUT/issue-comment.json" --jq .id)"
-            printf '%s\n' "$COMMENT_ID" > "$OUT/pr-comment-id"
+            if [ "$extra" = "with-inline" ]; then args+=(--with-inline); fi
+            node --experimental-strip-types "$ACTION_PATH/src/post-plan.ts" overview \
+              --payload "$PAYLOAD" --checklist "$OUT/checklist-plan.json" "${args[@]}"
           fi
-        else
-          COMMENT_ID="$(gh api --method POST "repos/$REPO/issues/$PR_NUMBER/comments" --input "$OUT/issue-comment.json" --jq .id)"
-          printf '%s\n' "$COMMENT_ID" > "$OUT/pr-comment-id"
-          echo "Posted the review comment $COMMENT_ID."
-        fi
+        }
+
+        publish_overview() {
+          node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            const row = JSON.parse(readFileSync(process.argv[1], "utf8"));
+            writeFileSync(process.argv[2], row.body);
+            if (row.id) writeFileSync(process.argv[3], String(row.id));
+          ' "$OUT/overview-comment.json" "$OUT/overview-body.md" "$OUT/pr-comment-id"
+          node --input-type=module -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            writeFileSync(process.argv[2], JSON.stringify({ body: readFileSync(process.argv[1], "utf8") }));
+          ' "$OUT/overview-body.md" "$OUT/issue-comment.json"
+          local id=""
+          if [ -f "$OUT/pr-comment-id" ]; then id="$(cat "$OUT/pr-comment-id")"; fi
+          if [ -n "$id" ]; then
+            if gh api --method PATCH "repos/$REPO/issues/comments/$id" --input "$OUT/issue-comment.json" >/dev/null; then
+              echo "Updated the review comment $id."
+              return 0
+            fi
+            echo "::warning::Could not update review comment $id; posting a new comment instead."
+          fi
+          id="$(gh api --method POST "repos/$REPO/issues/$PR_NUMBER/comments" --input "$OUT/issue-comment.json" --jq .id)"
+          printf '%s\n' "$id" > "$OUT/pr-comment-id"
+          echo "Posted the review comment $id."
+        }
+
+        build_overview
+        publish_overview
         touch "$OUT/overview-posted"
         if [ -n "${REVIEW_ID:-}" ]; then
           printf '{"event":"COMMENT"}\n' > "$OUT/review-submit.json"
@@ -351,7 +359,9 @@ runs:
             echo "Submitted review $REVIEW_ID with its inline threads."
           else
             detail="$(tr '\n' ' ' < "$OUT/submit.err")"
-            echo "::warning::Could not submit the pending review (${detail}); deleting it. The findings are in the review comment."
+            echo "::warning::Could not submit the pending review (${detail}); moving its inline findings into the review comment and deleting the review."
+            build_overview with-inline
+            publish_overview
             gh api --method DELETE "repos/$REPO/pulls/$PR_NUMBER/reviews/$REVIEW_ID" >/dev/null || true
           fi
         fi

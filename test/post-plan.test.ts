@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { githubReviewPayload, renderChecklistBody, checklistItemFromFinding } from "../src/findings.ts";
-import { overviewCommentBody } from "../src/post-plan.ts";
+import { fallbackIssueBody, overviewCommentBody } from "../src/post-plan.ts";
 
 const PROGRESS_MARKER = "<!-- fixbrief-ai-progress -->";
 const BRIEF_HEADING = "**Fix brief for an AI assistant:**";
@@ -131,4 +131,88 @@ test("overview omits the id when no progress comment exists and republishes a fa
   const row = JSON.parse(readFileSync(join(dir, "overview-comment.json"), "utf8"));
   assert.equal(row.id, undefined);
   assert.equal(row.body, `${PROGRESS_MARKER}\nOverview with inline findings.\n`);
+});
+
+test("overviewCommentBody appends inline findings before the checklist section", () => {
+  const body = overviewCommentBody({
+    body: "Overview.\n",
+    inline: [
+      { path: "a.py", line: 4, body: "Line finding." },
+      { path: "b.py", line: null, body: "File finding." },
+    ],
+    checklist: "### FixBrief findings without a review thread\n\nitem",
+    briefUrl: "http://artifact",
+  });
+  assert.ok(body.startsWith(`${PROGRESS_MARKER}\nOverview.`));
+  assert.match(body, /---\n\n\*\*`a\.py:4`\*\*\n\nLine finding\./);
+  assert.match(body, /---\n\n\*\*`b\.py`\*\*\n\nFile finding\./);
+  const inlineAt = body.indexOf("**`a.py:4`**");
+  const checklistAt = body.indexOf("### FixBrief findings");
+  const briefAt = body.indexOf("[download fix-brief.md]");
+  assert.ok(inlineAt > -1 && inlineAt < checklistAt && checklistAt < briefAt);
+});
+
+test("fallbackIssueBody merges items into the existing checklist section and keeps agent notes", () => {
+  const payload = githubReviewPayload(
+    [], 0.85, Number.POSITIVE_INFINITY, undefined, [sig({ id: "RB2", title: "Off diff" }) as any],
+    false, { title: "t", body: "b", files: [] }, 0.75, [],
+  );
+  const oldItem = checklistItemFromFinding(sig({ id: "RB0", title: "Old item", line: 9 }) as any);
+  const oldSection = renderChecklistBody([oldItem]).replace(
+    "<what you fixed, or why you skipped this finding>", "fixed in 0e1f2e3",
+  );
+  const body = fallbackIssueBody(payload, oldSection);
+  assert.match(body, /Old item/);
+  assert.match(body, /fixed in 0e1f2e3/, "agent notes survive the fallback");
+  assert.match(body, /Off diff/, "the new item is appended");
+  assert.equal(body.split("<!-- fixbrief-ai-checklist -->").length, 2);
+});
+
+test("fallback CLI merges the checklist plan section into the fallback body", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fixbrief-fallback-"));
+  const payload = githubReviewPayload(
+    [], 0.85, Number.POSITIVE_INFINITY, undefined, [sig({ id: "RB2", title: "Off diff" }) as any],
+    false, { title: "t", body: "b", files: [] }, 0.75, [],
+  );
+  writeFileSync(join(dir, "review-payload.json"), JSON.stringify(payload));
+  writeFileSync(join(dir, "checklist-plan.json"), JSON.stringify({
+    action: "update", commentId: 777,
+    body: `### FixBrief findings without a review thread\n\n<!-- fixbrief-ai-checklist -->\n\nkept`,
+    includeInBrief: true,
+  }));
+  const run = spawnSync(process.execPath, [
+    "--experimental-strip-types", "src/post-plan.ts", "fallback",
+    "--payload", join(dir, "review-payload.json"),
+    "--checklist", join(dir, "checklist-plan.json"),
+    "--out", join(dir, "comment.md"),
+  ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  const text = readFileSync(join(dir, "comment.md"), "utf8");
+  assert.match(text, /kept/);
+  assert.match(text, /Off diff/);
+});
+
+test("overview CLI --with-inline appends the payload's line and file findings", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fixbrief-inline-"));
+  const payload = githubReviewPayload(
+    [sig({ id: "RB1", title: "inline one" }) as any], 0.85, Number.POSITIVE_INFINITY, undefined, [],
+    false, { title: "t", body: "b", files: [] }, 0.75, [sig({ id: "RB3", title: "file one", line: 80 }) as any],
+  );
+  assert.equal(payload.comments.length, 1);
+  assert.equal(payload.fileComments.length, 1);
+  writeFileSync(join(dir, "review-payload.json"), JSON.stringify(payload));
+  writeFileSync(join(dir, "progress-comment-id"), "777\n");
+  const run = spawnSync(process.execPath, [
+    "--experimental-strip-types", "src/post-plan.ts", "overview",
+    "--payload", join(dir, "review-payload.json"),
+    "--with-inline",
+    "--progress-id", join(dir, "progress-comment-id"),
+    "--out", join(dir, "overview-comment.json"),
+  ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  const row = JSON.parse(readFileSync(join(dir, "overview-comment.json"), "utf8"));
+  assert.equal(row.id, 777);
+  assert.match(row.body, /---\n\n\*\*`a\.py:4`\*\*\n\n/);
+  assert.match(row.body, /---\n\n\*\*`a\.py`\*\*\n\n/);
+  assert.ok(row.body.indexOf("`a.py:4`") < row.body.indexOf("**`a.py`**"), "line findings come first");
 });

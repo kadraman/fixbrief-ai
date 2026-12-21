@@ -166,7 +166,8 @@ else
       detail=""
       if [ -s "$OUT/create-review.err" ]; then detail="$(tr '\n' ' ' < "$OUT/create-review.err")"; fi
       echo "::warning::create-review failed${detail:+: $detail}. Posting the overview as the single PR comment instead."
-      "${NODE[@]}" "$ROOT/src/post-plan.ts" fallback --payload "$OUT/deduped-payload.json" --out "$OUT/comment.md"
+      "${NODE[@]}" "$ROOT/src/post-plan.ts" fallback \
+        --payload "$OUT/deduped-payload.json" --checklist "$OUT/checklist-plan.json" --out "$OUT/comment.md"
       FALLBACK=true
     fi
   else
@@ -183,6 +184,7 @@ else
         --progress-id "$OUT/progress-comment-id" \
         --pending true
       CHECKLIST_BODY="$(node -e 'const fs=require("fs"); const plan=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(plan.body || "")' "$OUT/checklist-plan.json")"
+      INCLUDE_CHECKLIST="$(node -e 'const fs=require("fs"); const plan=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(plan.includeInBrief ? "true" : "false")' "$OUT/checklist-plan.json")"
     fi
   fi
   if [ "$FALLBACK" = "true" ]; then
@@ -194,6 +196,16 @@ else
     write_checklist_file "$PROGRESS_ID" "$OUT/comment.md"
     echo "Published the overview as the single PR comment ${PROGRESS_ID}."
   elif [ "$INCLUDE_CHECKLIST" = "true" ] && [ -n "$CHECKLIST_BODY" ]; then
+    if [ -z "$PROGRESS_ID" ]; then
+      # The progress comment was never created; publish the single PR comment now so
+      # the report-back brief can target it by id (the submit step updates it later).
+      "${NODE[@]}" "$ROOT/src/post-plan.ts" overview \
+        --payload "$OUT/deduped-payload.json" --checklist "$OUT/checklist-plan.json" \
+        --progress-id "$OUT/progress-comment-id" --out "$OUT/overview-comment.json"
+      node -e 'const fs=require("fs"); const row=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); fs.writeFileSync(process.argv[2], row.body)' "$OUT/overview-comment.json" "$OUT/overview-early.md"
+      publish_pr_comment "$OUT/overview-early.md" \
+        || echo "::warning::Could not create the PR comment; the checklist report-back will post its own comment."
+    fi
     printf '%s' "$CHECKLIST_BODY" > "$OUT/checklist-body.md"
     write_checklist_file "$PROGRESS_ID" "$OUT/checklist-body.md"
   fi

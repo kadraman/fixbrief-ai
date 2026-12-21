@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  checklistSectionOf, createReviewRequest, fileCommentRequest, renderChecklistBody,
+  checklistSectionOf, createReviewRequest, fileCommentRequest, mergeChecklistBody,
   type ChecklistItem, type GitHubReviewPayload,
 } from "./findings.ts";
 import { absorbFileCommentFailures, dedupeThreads, type DedupeResult, type ExistingChecklist, type ExistingThread } from "./thread-dedupe.ts";
@@ -130,14 +130,19 @@ function absorb(args: string[]): void {
     readProgressId(arg("--progress-id", args)));
 }
 
-/** One issue comment used when create-review fails. Includes the checklist marker when there are findings. */
-export function fallbackIssueBody(payload: GitHubReviewPayload): string {
+/**
+ * One issue comment used when create-review fails. Items merge into the existing
+ * checklist section (when known) so earlier entries and agent notes survive.
+ */
+export function fallbackIssueBody(payload: GitHubReviewPayload, checklistSection?: string): string {
   const items: ChecklistItem[] = [
     ...payload.comments.map((comment) => comment.fallback).filter((item): item is ChecklistItem => !!item),
     ...payload.fileComments.map((comment) => comment.fallback),
     ...payload.checklist,
   ];
-  const checklist = items.length ? renderChecklistBody(items) : "";
+  const checklist = items.length
+    ? mergeChecklistBody(checklistSection, items)
+    : checklistSection ?? "";
   return `${[payload.body.trimEnd(), checklist].filter(Boolean).join("\n\n")}\n`;
 }
 
@@ -145,19 +150,34 @@ function fallback(args: string[]): void {
   const payload = readJson<GitHubReviewPayload>(requireArg("--payload", args));
   payload.fileComments ??= [];
   payload.checklist ??= [];
-  writeFileSync(requireArg("--out", args), fallbackIssueBody(payload));
+  const checklistPath = arg("--checklist", args);
+  const section = checklistPath ? readJson<{ body?: string }>(checklistPath).body : undefined;
+  writeFileSync(requireArg("--out", args), fallbackIssueBody(payload, section));
+}
+
+/** One inline finding, appended to the overview when the review itself could not carry it. */
+export interface InlineFinding {
+  path: string;
+  line?: number | null;
+  body: string;
 }
 
 /**
  * Body of the single PR comment that carries the overview (and the checklist section).
- * Starts with the progress marker so the next run reuses this comment.
+ * Starts with the progress marker so the next run reuses this comment. `inline`
+ * findings are appended verbatim so a failed review submit does not lose them.
  */
 export function overviewCommentBody(input: {
   body: string;
+  inline?: InlineFinding[];
   checklist?: string;
   briefUrl?: string;
 }): string {
   let full = `${PROGRESS_MARKER}\n${input.body.trimEnd()}`;
+  for (const finding of input.inline ?? []) {
+    const at = typeof finding.line === "number" ? `${finding.path}:${finding.line}` : finding.path;
+    full += `\n\n---\n\n**\`${at}\`**\n\n${finding.body.trim()}`;
+  }
   if (input.checklist?.trim()) full += `\n\n${input.checklist.trim()}`;
   if (input.briefUrl) full = appendBriefDownloadLink(full, input.briefUrl).trimEnd();
   return `${full}\n`;
@@ -166,18 +186,25 @@ export function overviewCommentBody(input: {
 /**
  * Assemble overview-comment.json: the progress comment id (when known) plus the
  * body the poster PATCHes into it (or posts as a new comment when the id is missing).
+ * `--with-inline` appends the payload's line and file findings verbatim.
  */
 function overview(args: string[]): void {
   const bodyPath = arg("--body", args);
   const payloadPath = arg("--payload", args);
   if (!bodyPath && !payloadPath) throw new Error("overview requires --payload or --body");
-  const rawBody = bodyPath
-    ? readFileSync(bodyPath, "utf8")
-    : readJson<GitHubReviewPayload>(payloadPath!).body;
+  const payload = payloadPath ? readJson<GitHubReviewPayload>(payloadPath!) : undefined;
+  const rawBody = bodyPath ? readFileSync(bodyPath, "utf8") : payload!.body;
   const checklistPath = arg("--checklist", args);
   const checklistBody = checklistPath ? readJson<{ body?: string }>(checklistPath).body ?? "" : "";
+  const inline: InlineFinding[] = args.includes("--with-inline") && payload
+    ? [
+      ...payload.comments.map((comment) => ({ path: comment.path, line: comment.line, body: comment.body })),
+      ...(payload.fileComments ?? []).map((comment) => ({ path: comment.path, line: null, body: comment.body })),
+    ]
+    : [];
   const body = overviewCommentBody({
     body: rawBody,
+    inline,
     checklist: checklistBody,
     briefUrl: arg("--brief-url", args),
   });
