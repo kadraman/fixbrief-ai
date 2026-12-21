@@ -37,44 +37,54 @@ export class ProgressReporter {
   private readonly options: ProgressOptions;
   private chain: Promise<void> = Promise.resolve();
   private completed = 0;
-  private readonly checklistReady: Promise<string>;
 
   constructor(options: ProgressOptions) {
     this.options = options;
-    // Fetch the current comment once, so every progress update keeps its
-    // checklist section (with any agent notes) instead of overwriting it.
-    this.checklistReady = (async () => {
-      const { id, repo, pr, token, apiUrl } = options;
-      if (!id || !repo || !pr || !token) return "";
-      try {
-        const response = await fetch(
-          `${apiUrl ?? "https://api.github.com"}/repos/${repo}/issues/comments/${id}`,
-          {
-            headers: {
-              accept: "application/vnd.github+json",
-              authorization: `Bearer ${token}`,
-              "x-github-api-version": "2022-11-28",
-            },
+  }
+
+  /**
+   * The comment's current checklist section, or null when the comment could not
+   * be read. Re-read before every patch, so edits made while the review runs
+   * (a user ticking an item, an agent adding a note) are preserved instead of
+   * overwritten with a stale snapshot.
+   */
+  private async currentChecklist(): Promise<string | null> {
+    const { id, repo, pr, token, apiUrl } = this.options;
+    if (!id || !repo || !pr || !token) return "";
+    try {
+      const response = await fetch(
+        `${apiUrl ?? "https://api.github.com"}/repos/${repo}/issues/comments/${id}`,
+        {
+          headers: {
+            accept: "application/vnd.github+json",
+            authorization: `Bearer ${token}`,
+            "x-github-api-version": "2022-11-28",
           },
-        );
-        if (!response.ok) return "";
-        const row = await response.json() as { body?: string };
-        return checklistSectionOf(row.body);
-      } catch {
-        return "";
-      }
-    })();
+        },
+      );
+      if (!response.ok) return null;
+      const row = await response.json() as { body?: string };
+      return checklistSectionOf(row.body);
+    } catch {
+      return null;
+    }
   }
 
   update(message: string, state: "running" | "complete" | "failed" = "running"): void {
     const { id, repo, pr, token } = this.options;
     if (!id || !repo || !pr || !token) return;
     this.chain = this.chain.then(async () => {
+      const checklist = await this.currentChecklist();
+      if (checklist === null) {
+        // The comment's content cannot be preserved, so leave it untouched.
+        console.warn("Progress comment update skipped: the comment could not be read, so its checklist is kept.");
+        return;
+      }
       const body = progressBody({
         state,
         message,
         runUrl: this.options.runUrl,
-        checklist: await this.checklistReady,
+        checklist,
       });
       try {
         const response = await fetch(
