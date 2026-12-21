@@ -51,7 +51,9 @@ scripts/review-pr.sh 123 --repo OWNER/NAME
 scripts/review-pr.sh https://github.com/OWNER/NAME/pull/123
 
 # Post the result as a PR review once you're happy with it.
-# If fix-brief.md was produced, it is uploaded as a secret gist and linked from the review:
+# If fix-brief.md was produced, it is uploaded as a secret gist and linked from the review.
+# Note: a gist URL is not access-controlled, so for private repositories the brief
+# stays reachable by anyone who has the URL even after repository access is revoked:
 scripts/review-pr.sh 123 --repo OWNER/NAME --post
 
 # Try a different model without editing .env:

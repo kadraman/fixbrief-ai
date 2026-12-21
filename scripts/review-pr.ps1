@@ -127,7 +127,7 @@ function ConvertTo-JsonObject($Row) {
 # final overview can tell which listed findings resolved since the last review.
 # Returns the comment id, or "" when the comment could not be created.
 function Publish-ProgressComment {
-  param([string]$Repo, [string]$PR, [string]$OutDir)
+  param([string]$Repo, [string]$PR, [string]$OutDir, [string]$Root)
   $marker = '<!-- fixbrief-ai-progress -->'
   $scope = "full"
   $scopePath = Join-Path $OutDir "scope.txt"
@@ -160,6 +160,15 @@ function Publish-ProgressComment {
   if ($existingId) {
     if ($null -ne $existingBody) {
       Write-Utf8 $previousPath $existingBody
+      # Keep the previous checklist section (with any agent notes) in the progress
+      # body, so an interrupted or failed run does not lose it.
+      $checklistPath = Join-Path $OutDir "progress-checklist.md"
+      & node --experimental-strip-types (Join-Path $Root "src\post-plan.ts") checklist-section `
+        --body $previousPath --out $checklistPath 2>$null
+      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $checklistPath)) {
+        $section = (Read-TextFile $checklistPath).Trim()
+        if ($section) { $body = "$body`n`n$section" }
+      }
     } else {
       Remove-Item -LiteralPath $previousPath -ErrorAction SilentlyContinue
     }
@@ -396,7 +405,7 @@ if ($Post -and -not $DryRun) {
     $token = (& gh auth token 2>$null | Out-String).Trim()
     if ($token) { $env:GH_TOKEN = $token }
   }
-  $ProgressId = Publish-ProgressComment -Repo $Repo -PR $PR -OutDir $Out
+  $ProgressId = Publish-ProgressComment -Repo $Repo -PR $PR -OutDir $Out -Root $Root
   if ($ProgressId) {
     $env:FIXBRIEF_PROGRESS_COMMENT_FILE = Join-Path $Out "progress-comment-id"
   } else {
@@ -632,7 +641,9 @@ if ($Post) {
     if ($LASTEXITCODE -ne 0) { Die "attach-replies failed" }
   }
 
-  # Secret gists are unlisted but reachable by anyone with the URL (same as artifact links).
+  # Secret gists are unlisted but reachable by anyone with the URL; unlike the
+  # Action's artifacts they do not inherit the repository's access controls, so
+  # private-repo findings leave those controls.
   $BriefUrl = ""
   if (Test-Path -LiteralPath $briefPath) {
     Write-Host "Uploading fix-brief.md as a secret gist..."

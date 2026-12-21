@@ -396,3 +396,23 @@ test("overview --with-inline --drop-posted leaves the deleted review's comments 
   assert.match(row.body, /discussion_r502/, "the surviving file comment stays listed");
   assert.match(row.body, /\*\*`a\.py:4`\*\*/, "the inline finding is appended verbatim");
 });
+
+test("checklist-section CLI extracts the section, or writes empty without one", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fixbrief-section-"));
+  const withSection = "## FixBrief AI review\n\nOverview.\n\n### FixBrief findings without a review thread\n\nEdit this comment.\n\n<!-- fixbrief-ai-checklist -->\n\n#### high: t\n\n- [ ] **t** (`a.py:3`)\n\n**Fix brief for an AI assistant:** [download fix-brief.md](http://artifact)\n";
+  writeFileSync(join(dir, "previous.md"), withSection);
+  writeFileSync(join(dir, "plain.md"), "## FixBrief AI review\n\nOverview without a checklist.\n");
+  const run = (body: string, out: string) => spawnSync(process.execPath, [
+    "--experimental-strip-types", "src/post-plan.ts", "checklist-section",
+    "--body", join(dir, body), "--out", join(dir, out),
+  ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
+  const withRun = run("previous.md", "section.md");
+  assert.equal(withRun.status, 0, withRun.stderr);
+  const section = readFileSync(join(dir, "section.md"), "utf8");
+  assert.ok(section.startsWith("### FixBrief findings without a review thread"), "the section starts at its heading");
+  assert.ok(section.includes("<!-- fixbrief-ai-checklist -->"), "the checklist marker is kept");
+  assert.ok(!section.includes("download fix-brief.md"), "the brief block is not part of the section");
+  const plainRun = run("plain.md", "empty.md");
+  assert.equal(plainRun.status, 0, plainRun.stderr);
+  assert.equal(readFileSync(join(dir, "empty.md"), "utf8"), "");
+});

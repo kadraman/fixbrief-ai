@@ -406,6 +406,15 @@ function reviewBody(args: string[]): void {
   writeFileSync(requireArg("--out", args), JSON.stringify({ event: "COMMENT", body }, null, 2));
 }
 
+/**
+ * The checklist section of a previous comment body, or an empty string, so the
+ * progress comment can carry it (and its agent notes) while the review runs.
+ */
+function checklistSection(args: string[]): void {
+  const body = readFileSync(requireArg("--body", args), "utf8");
+  writeFileSync(requireArg("--out", args), checklistSectionOf(body));
+}
+
 function main(): void {
   const args = process.argv.slice(2);
   const command = args[0];
@@ -414,7 +423,8 @@ function main(): void {
   else if (command === "fallback") fallback(args.slice(1));
   else if (command === "overview") overview(args.slice(1));
   else if (command === "review-body") reviewBody(args.slice(1));
-  else throw new Error("usage: post-plan.ts plan|absorb|fallback|overview|review-body ...");
+  else if (command === "checklist-section") checklistSection(args.slice(1));
+  else throw new Error("usage: post-plan.ts plan|absorb|fallback|overview|review-body|checklist-section ...");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

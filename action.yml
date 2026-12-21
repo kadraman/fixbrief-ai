@@ -145,6 +145,11 @@ runs:
         fi
         bash "$ACTION_PATH/scripts/compute-diffs.sh"
 
+    - name: Set up Node.js for the TypeScript renderer
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22
+
     - name: Show review progress
       if: inputs.post-comment == 'true' && github.event.pull_request
       shell: bash
@@ -159,11 +164,6 @@ runs:
         set -euo pipefail
         # Progress visibility must never prevent the actual review from running.
         bash "$ACTION_PATH/scripts/progress-comment.sh" || echo "::warning::Could not create the review progress comment."
-
-    - name: Set up Node.js for the TypeScript renderer
-      uses: actions/setup-node@v4
-      with:
-        node-version: 22
 
     - name: Run review
       id: review

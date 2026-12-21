@@ -183,7 +183,9 @@ if [ "$POST" -eq 1 ]; then
       ${CHECKLIST_ARGS[@]+"${CHECKLIST_ARGS[@]}"}
   fi
 
-  # Secret gists are unlisted but reachable by anyone with the URL (same as artifact links).
+  # Secret gists are unlisted but reachable by anyone with the URL; unlike the
+  # Action's artifacts they do not inherit the repository's access controls, so
+  # private-repo findings leave those controls.
   if [ -f "$OUT/fix-brief.md" ]; then
     echo "Uploading fix-brief.md as a secret gist..."
     BRIEF_DIR="$(mktemp -d "${TMPDIR:-/tmp}/fixbrief-ai-gist.XXXXXX")" || die "mktemp failed"

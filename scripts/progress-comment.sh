@@ -3,6 +3,7 @@
 set -euo pipefail
 
 : "${REPO:?REPO is required}" "${PR_NUMBER:?PR_NUMBER is required}" "${OUT_DIR:?OUT_DIR is required}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MARKER='<!-- fixbrief-ai-progress -->'
 RUN_URL="${RUN_URL:-}"
 SCOPE="$(cat "$OUT_DIR/scope.txt" 2>/dev/null || echo full)"
@@ -22,8 +23,19 @@ existing="$(gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" \
 if [ -n "$existing" ]; then
   # Save the previous overview before this run's progress replaces it, so the
   # final comment can tell which listed findings resolved since the last review.
-  gh api "repos/$REPO/issues/comments/$existing" --jq .body > "$OUT_DIR/previous-body.md" 2>/dev/null \
-    || rm -f "$OUT_DIR/previous-body.md"
+  if gh api "repos/$REPO/issues/comments/$existing" --jq .body > "$OUT_DIR/previous-body.md" 2>/dev/null; then
+    # Keep the previous checklist section (with any agent notes) in the progress
+    # body, so an interrupted or failed run does not lose it.
+    if node --experimental-strip-types "$ROOT/src/post-plan.ts" checklist-section \
+        --body "$OUT_DIR/previous-body.md" --out "$OUT_DIR/progress-checklist.md" 2>/dev/null \
+        && [ -s "$OUT_DIR/progress-checklist.md" ]; then
+      BODY="$BODY
+
+$(cat "$OUT_DIR/progress-checklist.md")"
+    fi
+  else
+    rm -f "$OUT_DIR/previous-body.md"
+  fi
   gh api --method PATCH "repos/$REPO/issues/comments/$existing" -f body="$BODY" >/dev/null
 else
   rm -f "$OUT_DIR/previous-body.md"
