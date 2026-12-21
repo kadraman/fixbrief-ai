@@ -25,18 +25,23 @@ if [ -n "$existing" ]; then
   # final comment can tell which listed findings resolved since the last review.
   if gh api "repos/$REPO/issues/comments/$existing" --jq .body > "$OUT_DIR/previous-body.md" 2>/dev/null; then
     # Keep the previous checklist section (with any agent notes) in the progress
-    # body, so an interrupted or failed run does not lose it.
+    # body, so an interrupted or failed run does not lose it. When preservation
+    # fails, leave the comment unchanged rather than dropping the checklist.
     if node --experimental-strip-types "$ROOT/src/post-plan.ts" checklist-section \
-        --body "$OUT_DIR/previous-body.md" --out "$OUT_DIR/progress-checklist.md" 2>/dev/null \
-        && [ -s "$OUT_DIR/progress-checklist.md" ]; then
-      BODY="$BODY
+        --body "$OUT_DIR/previous-body.md" --out "$OUT_DIR/progress-checklist.md" 2>/dev/null; then
+      if [ -s "$OUT_DIR/progress-checklist.md" ]; then
+        BODY="$BODY
 
 $(cat "$OUT_DIR/progress-checklist.md")"
+      fi
+      gh api --method PATCH "repos/$REPO/issues/comments/$existing" -f body="$BODY" >/dev/null
+    else
+      echo "warning: could not extract the previous checklist; leaving the comment unchanged." >&2
     fi
   else
     rm -f "$OUT_DIR/previous-body.md"
+    echo "warning: could not read the previous comment; leaving it unchanged." >&2
   fi
-  gh api --method PATCH "repos/$REPO/issues/comments/$existing" -f body="$BODY" >/dev/null
 else
   rm -f "$OUT_DIR/previous-body.md"
   existing="$(gh api --method POST "repos/$REPO/issues/$PR_NUMBER/comments" -f body="$BODY" --jq .id)"

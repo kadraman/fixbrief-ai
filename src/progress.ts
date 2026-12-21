@@ -1,11 +1,15 @@
 /** GitHub PR comment progress reporting. Failures are deliberately non-fatal. */
 
+import { checklistSectionOf } from "./findings.ts";
+
 export const PROGRESS_MARKER = "<!-- fixbrief-ai-progress -->";
 
 export function progressBody(input: {
   state: "running" | "complete" | "failed";
   message: string;
   runUrl?: string;
+  /** The comment's checklist section, kept in the body so progress updates do not drop it. */
+  checklist?: string;
 }): string {
   const heading = input.state === "running"
     ? "## FixBrief AI review in progress"
@@ -13,7 +17,8 @@ export function progressBody(input: {
       ? "## FixBrief AI review complete"
       : "## FixBrief AI review failed";
   const link = input.runUrl ? `\n\n[View workflow run](${input.runUrl})` : "";
-  return `${PROGRESS_MARKER}\n${heading}\n\n${input.message}${link}\n`;
+  const checklist = input.checklist?.trim() ? `\n\n${input.checklist.trim()}` : "";
+  return `${PROGRESS_MARKER}\n${heading}\n\n${input.message}${link}${checklist}\n`;
 }
 
 type ProgressOptions = {
@@ -32,16 +37,45 @@ export class ProgressReporter {
   private readonly options: ProgressOptions;
   private chain: Promise<void> = Promise.resolve();
   private completed = 0;
+  private readonly checklistReady: Promise<string>;
 
   constructor(options: ProgressOptions) {
     this.options = options;
+    // Fetch the current comment once, so every progress update keeps its
+    // checklist section (with any agent notes) instead of overwriting it.
+    this.checklistReady = (async () => {
+      const { id, repo, pr, token, apiUrl } = options;
+      if (!id || !repo || !pr || !token) return "";
+      try {
+        const response = await fetch(
+          `${apiUrl ?? "https://api.github.com"}/repos/${repo}/issues/comments/${id}`,
+          {
+            headers: {
+              accept: "application/vnd.github+json",
+              authorization: `Bearer ${token}`,
+              "x-github-api-version": "2022-11-28",
+            },
+          },
+        );
+        if (!response.ok) return "";
+        const row = await response.json() as { body?: string };
+        return checklistSectionOf(row.body);
+      } catch {
+        return "";
+      }
+    })();
   }
 
   update(message: string, state: "running" | "complete" | "failed" = "running"): void {
     const { id, repo, pr, token } = this.options;
     if (!id || !repo || !pr || !token) return;
-    const body = progressBody({ state, message, runUrl: this.options.runUrl });
     this.chain = this.chain.then(async () => {
+      const body = progressBody({
+        state,
+        message,
+        runUrl: this.options.runUrl,
+        checklist: await this.checklistReady,
+      });
       try {
         const response = await fetch(
           `${this.options.apiUrl ?? "https://api.github.com"}/repos/${repo}/issues/comments/${id}`,

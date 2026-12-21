@@ -158,22 +158,31 @@ function Publish-ProgressComment {
 
   $previousPath = Join-Path $OutDir "previous-body.md"
   if ($existingId) {
+    # Keep the previous checklist section (with any agent notes) in the progress
+    # body, so an interrupted or failed run does not lose it. When preservation
+    # fails, leave the comment unchanged rather than dropping the checklist.
+    $preserve = $false
     if ($null -ne $existingBody) {
       Write-Utf8 $previousPath $existingBody
-      # Keep the previous checklist section (with any agent notes) in the progress
-      # body, so an interrupted or failed run does not lose it.
       $checklistPath = Join-Path $OutDir "progress-checklist.md"
       & node --experimental-strip-types (Join-Path $Root "src\post-plan.ts") checklist-section `
         --body $previousPath --out $checklistPath 2>$null
-      if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $checklistPath)) {
-        $section = (Read-TextFile $checklistPath).Trim()
-        if ($section) { $body = "$body`n`n$section" }
+      if ($LASTEXITCODE -eq 0) {
+        $preserve = $true
+        if (Test-Path -LiteralPath $checklistPath) {
+          $section = (Read-TextFile $checklistPath).Trim()
+          if ($section) { $body = "$body`n`n$section" }
+        }
       }
     } else {
       Remove-Item -LiteralPath $previousPath -ErrorAction SilentlyContinue
     }
-    & gh api --method PATCH "repos/$Repo/issues/comments/$existingId" -f "body=$body" 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0) { return "" }
+    if ($preserve) {
+      & gh api --method PATCH "repos/$Repo/issues/comments/$existingId" -f "body=$body" 2>$null | Out-Null
+      if ($LASTEXITCODE -ne 0) { return "" }
+    } else {
+      Write-Host "warning: could not preserve the previous checklist; leaving the comment unchanged."
+    }
     Write-Utf8 (Join-Path $OutDir "progress-comment-id") "$existingId`n"
     Write-Host "Progress comment: $existingId"
     return $existingId
