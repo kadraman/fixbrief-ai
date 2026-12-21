@@ -23,7 +23,7 @@ src/                       TypeScript library and engine
   attach-replies.ts        attach per-finding PR reply commands to fix-brief.md
 scripts/                   local CLIs and Action helpers
   review-pr.sh             run against an existing PR from your machine
-  review-pr.ps1            PowerShell equivalent
+  review-pr.ps1            PowerShell equivalent (same flow as review-pr.sh, including --post)
   compute-diffs.sh         review diff + GitHub PR anchor diff for Actions
   calibrate.ts             calibration harness for confidence thresholds
 test/                      unit tests (one file per module)
