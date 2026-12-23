@@ -133,29 +133,54 @@ interface ChecklistCommentRow {
   updated_at?: string;
 }
 
-function checklistUpdateTime(comment: ChecklistCommentRow): number {
-  const updated = Date.parse(comment.updated_at ?? "");
-  const created = Date.parse(comment.created_at ?? "");
-  if (Number.isFinite(updated)) return updated;
-  return Number.isFinite(created) ? created : 0;
+interface ChecklistComment {
+  id: number;
+  body: string;
+}
+
+interface RankedChecklistComment {
+  comment: ChecklistComment;
+  time?: number;
+}
+
+function parseCommentTime(value: string | undefined): number | undefined {
+  const parsed = Date.parse(value ?? "");
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function checklistAuthorityTime(comment: ChecklistCommentRow): number | undefined {
+  const created = parseCommentTime(comment.created_at);
+  // Unified overviews are creation-time snapshots. Their updated_at also changes for
+  // overview-only edits, so it is deliberately never used as checklist authority.
+  if (isUnifiedChecklistComment(comment.body ?? "")) return created;
+  // A standalone comment contains only the checklist, so its edits are checklist edits.
+  return parseCommentTime(comment.updated_at) ?? created;
+}
+
+function compareChecklistAuthority(left: RankedChecklistComment, right: RankedChecklistComment): number {
+  // Unknown authority ranks before every known time, making this a transitive total
+  // order even when timestamps are missing from only some rows.
+  const leftTime = left.time ?? Number.NEGATIVE_INFINITY;
+  const rightTime = right.time ?? Number.NEGATIVE_INFINITY;
+  if (leftTime !== rightTime) return leftTime > rightTime ? 1 : -1;
+  return left.comment.id - right.comment.id;
 }
 
 /**
- * Pick the most recently updated checklist across unified overview and checklist-only
- * forms, so a later agent edit wins over a newer comment's stale embedded copy. Creation
- * time is the fallback when update time is unavailable, and IDs break ties or provide
- * creation-order fallback for older callers that do not supply timestamps. The unified
- * check is used later to decide whether the selected comment is migrated or PATCHed.
+ * Pick the authoritative checklist across unified overview and checklist-only forms.
+ * Standalone comments use their latest checklist edit; unified overviews use their
+ * creation-time snapshot so unrelated overview edits cannot override newer checklists.
+ * Missing authority time ranks oldest, and highest ID breaks ties (including two
+ * unknown times). The unified check is used later to decide whether the selected comment
+ * is migrated or PATCHed in place.
  */
-export function pickChecklistComment(rows: ChecklistCommentRow[]): { id: number; body: string } | null {
-  let latest: { comment: { id: number; body: string }; time: number } | null = null;
+export function pickChecklistComment(rows: ChecklistCommentRow[]): ChecklistComment | null {
+  let latest: RankedChecklistComment | null = null;
   for (const comment of rows) {
     const body = comment.body ?? "";
     if (!comment.id || !body.includes(CHECKLIST_MARKER)) continue;
-    const time = checklistUpdateTime(comment);
-    if (!latest || time > latest.time || (time === latest.time && comment.id > latest.comment.id)) {
-      latest = { comment: { id: comment.id, body }, time };
-    }
+    const candidate = { comment: { id: comment.id, body }, time: checklistAuthorityTime(comment) };
+    if (!latest || compareChecklistAuthority(candidate, latest) > 0) latest = candidate;
   }
   return latest?.comment ?? null;
 }

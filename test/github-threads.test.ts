@@ -69,7 +69,7 @@ test("review-marker fallback overviews are unified and use the same recency fall
   assert.deepEqual(pickChecklistComment([fallback]), fallback);
 });
 
-test("pickChecklistComment compares update times across standalone and unified checklists", () => {
+test("pickChecklistComment uses checklist authority times rather than overview edit times", () => {
   const standalone = { id: 1, body: "<!-- fixbrief-ai-checklist --> standalone agent update" };
   const standaloneRow = {
     ...standalone,
@@ -80,7 +80,7 @@ test("pickChecklistComment compares update times across standalone and unified c
     id: 2,
     body: "<!-- fixbrief-ai-review -->\n<!-- fixbrief-ai-checklist --> stale embedded copy",
     created_at: "2026-01-02T00:00:00Z",
-    updated_at: "2026-01-02T00:00:00Z",
+    updated_at: "2026-01-05T00:00:00Z",
   };
   const newerUnified = {
     id: 3,
@@ -88,19 +88,67 @@ test("pickChecklistComment compares update times across standalone and unified c
   };
   const newerUnifiedRow = {
     ...newerUnified,
-    created_at: "2026-01-02T12:00:00Z",
+    created_at: "2026-01-04T00:00:00Z",
     updated_at: "2026-01-04T00:00:00Z",
   };
   assert.equal(isUnifiedChecklistComment(standalone.body), false);
+  assert.equal(isUnifiedChecklistComment(fallback.body), true);
   assert.equal(isUnifiedChecklistComment(newerUnified.body), true);
   assert.deepEqual(
     pickChecklistComment([standaloneRow, fallback]),
     standalone,
     "a standalone edit made after the fallback was created remains authoritative",
   );
-  assert.deepEqual(pickChecklistComment([fallback, standaloneRow]), standalone, "array order does not override update time");
-  assert.deepEqual(pickChecklistComment([standaloneRow, newerUnifiedRow]), newerUnified, "a newer unified update is not discarded");
+  assert.deepEqual(pickChecklistComment([fallback, standaloneRow]), standalone, "overview edits and array order do not override snapshot authority");
+  assert.deepEqual(pickChecklistComment([standaloneRow, newerUnifiedRow]), newerUnified, "a newer unified snapshot is not discarded");
   assert.deepEqual(pickChecklistComment([newerUnifiedRow, standaloneRow]), newerUnified, "newer unified state wins in either array order");
+});
+
+test("pickChecklistComment never falls back to a unified overview's updated_at", () => {
+  const standalone = { id: 2, body: "<!-- fixbrief-ai-checklist --> newer standalone state" };
+  const standaloneRow = { ...standalone, updated_at: "2026-01-03T00:00:00Z" };
+  const overview = {
+    id: 3,
+    body: "<!-- fixbrief-ai-review -->\n<!-- fixbrief-ai-checklist --> stale overview copy",
+    updated_at: "2026-01-05T00:00:00Z",
+  };
+  assert.equal(isUnifiedChecklistComment(overview.body), true);
+  assert.deepEqual(
+    pickChecklistComment([overview, standaloneRow]),
+    standalone,
+    "known authority time outranks unknown time even with a lower ID",
+  );
+  assert.deepEqual(pickChecklistComment([standaloneRow, overview]), standalone);
+});
+
+test("pickChecklistComment has a total order when only some rows have authority times", () => {
+  const a = {
+    id: 3,
+    body: "<!-- fixbrief-ai-checklist --> standalone Jan 3",
+    updated_at: "2026-01-03T00:00:00Z",
+  };
+  const b = {
+    id: 2,
+    body: "<!-- fixbrief-ai-review -->\n<!-- fixbrief-ai-checklist --> unknown-time overview",
+    updated_at: "2026-01-05T00:00:00Z",
+  };
+  const c = {
+    id: 1,
+    body: "<!-- fixbrief-ai-checklist --> standalone Jan 4",
+    updated_at: "2026-01-04T00:00:00Z",
+  };
+  const expected = { id: c.id, body: c.body };
+  const permutations = [
+    [a, b, c], [a, c, b], [b, a, c],
+    [b, c, a], [c, a, b], [c, b, a],
+  ];
+  for (const rows of permutations) {
+    assert.deepEqual(
+      pickChecklistComment(rows),
+      expected,
+      `input order ${rows.map((row) => row.id).join(",")} must not change the winner`,
+    );
+  }
 });
 
 test("pickPreviousReviewBody returns the latest marked review by the actor", () => {
