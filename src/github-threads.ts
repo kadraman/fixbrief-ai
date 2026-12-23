@@ -158,6 +158,11 @@ function checklistAuthorityTime(comment: ChecklistCommentRow): number | undefine
 }
 
 function compareChecklistAuthority(left: RankedChecklistComment, right: RankedChecklistComment): number {
+  // A standalone checklist is canonical whenever one exists. Unified overviews are
+  // fallback snapshots and never outrank it, regardless of their timestamps.
+  const leftUnified = isUnifiedChecklistComment(left.comment.body);
+  const rightUnified = isUnifiedChecklistComment(right.comment.body);
+  if (leftUnified !== rightUnified) return leftUnified ? -1 : 1;
   // Unknown authority ranks before every known time, making this a transitive total
   // order even when timestamps are missing from only some rows.
   const leftTime = left.time ?? Number.NEGATIVE_INFINITY;
@@ -168,11 +173,11 @@ function compareChecklistAuthority(left: RankedChecklistComment, right: RankedCh
 
 /**
  * Pick the authoritative checklist across unified overview and checklist-only forms.
- * Standalone comments use their latest checklist edit; unified overviews use their
- * creation-time snapshot so unrelated overview edits cannot override newer checklists.
- * Missing authority time ranks oldest, and highest ID breaks ties (including two
- * unknown times). The unified check is used later to decide whether the selected comment
- * is migrated or PATCHed in place.
+ * A standalone checklist is canonical and always outranks unified overview snapshots.
+ * Within standalone comments the latest checklist edit wins; within unified comments
+ * the latest creation-time snapshot wins and overview-only updates are ignored. Missing
+ * authority time ranks oldest, and highest ID breaks ties (including two unknown times).
+ * The unified check is used later to migrate a snapshot or PATCH the canonical comment.
  */
 export function pickChecklistComment(rows: ChecklistCommentRow[]): ChecklistComment | null {
   let latest: RankedChecklistComment | null = null;

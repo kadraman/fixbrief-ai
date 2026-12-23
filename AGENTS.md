@@ -18,3 +18,4 @@
 ## Protocol markers
 
 - The HTML comment markers `<!-- fixbrief-ai-review -->` (each review body, matched to find the previous round's overview), `<!-- fixbrief-ai-checklist -->` (the editable checklist comment), and `<!-- fixbrief-ai-progress -->` (legacy progress comments, still matched when reading older PRs), plus the `fixbrief-ai:`, `fixbrief-ai-fp:`, `fixbrief-ai-report:` fingerprints are matched by string to reuse comments and dedupe findings across runs. Never rename or reformat them; any new marker must be unique and stable.
+- Checklist authority: a standalone `fixbrief-ai-checklist` comment is canonical whenever one exists. Checklist copies embedded in unified overview or fallback comments are read-only migration snapshots and never outrank it; later checklist edits belong on the standalone comment.
