@@ -110,6 +110,9 @@ const icons: Record<FindingSeverity, string> = {
 /** Hidden marker on the one checklist issue comment. */
 export const CHECKLIST_MARKER = "<!-- fixbrief-ai-checklist -->";
 
+/** Hidden marker on each submitted review body, so later runs find the previous overview. */
+export const REVIEW_MARKER = "<!-- fixbrief-ai-review -->";
+
 /** Path form used for cross-run thread identity. A leading `./` is ignored; `a/` and `b/` are real directories. */
 export function threadKeyPath(file: string): string {
   return file.replace(/^\.\//, "");
@@ -747,6 +750,12 @@ export function reviewOverviewBody(
   return parts.join("\n").trimEnd() + "\n";
 }
 
+/** Severity rank for rendering and ranking; unknown legacy values sort after known severities. */
+export function severityRank(severity: string): number {
+  const index = severities.indexOf(severity.trim().toLowerCase() as FindingSeverity);
+  return index === -1 ? severities.length : index;
+}
+
 /** De-duplicate (highest confidence wins) and rank findings in a fully deterministic order. */
 export function rankFindings(findings: Finding[]): Finding[] {
   const unique = new Map<string, Finding>();
@@ -756,7 +765,7 @@ export function rankFindings(findings: Finding[]): Finding[] {
     if (!existing || finding.confidence > existing.confidence) unique.set(fingerprint, finding);
   }
   return [...unique.values()].sort((a, b) =>
-    severities.indexOf(a.severity) - severities.indexOf(b.severity)
+    severityRank(a.severity) - severityRank(b.severity)
     || b.confidence - a.confidence
     || a.file.localeCompare(b.file)
     || a.line - b.line
