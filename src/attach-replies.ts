@@ -290,8 +290,8 @@ function readCli(argv: string[]) {
   return values;
 }
 
-async function main(): Promise<number> {
-  const args = readCli(process.argv.slice(2));
+/** Run the attach step from parsed CLI-style args (brief/targets/comments/checklist/out keys). */
+export function runAttachReplies(args: Record<string, string>): number {
   if (!args.brief || !args.targets) {
     console.error("attach-replies.ts requires --brief and --targets");
     return 1;
@@ -318,6 +318,10 @@ async function main(): Promise<number> {
   if (args.out) writeFileSync(args.out, brief);
   console.log(`Attached report-back for ${targets.targets.length} finding(s) (${comments.length} review comment(s) matched against).`);
   return 0;
+}
+
+async function main(): Promise<number> {
+  return runAttachReplies(readCli(process.argv.slice(2)));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

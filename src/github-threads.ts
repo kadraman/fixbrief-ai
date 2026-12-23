@@ -144,6 +144,22 @@ function fetchChecklist(repo: string, pr: number): { id: number; body: string } 
   return pickChecklistComment(parseJsonArrays(raw));
 }
 
+export interface ExistingReviewFile {
+  threads: ExistingThread[];
+  checklist: { id: number; body: string } | null;
+  actor: string | null;
+}
+
+/** Read the PR's review threads and checklist comment (what github-threads.ts writes to --out). */
+export function readExistingReview(repo: string, pr: number): ExistingReviewFile {
+  const [owner, name] = repo.split("/");
+  if (!owner || !name) throw new Error(`repo must be OWNER/NAME, got ${repo}`);
+  const { threads, actor } = fetchThreads(owner, name, pr);
+  if (!actor) console.warn("Could not read the authenticated login; existing threads will not be reused.");
+  const checklist = fetchChecklist(repo, pr);
+  return { threads, checklist, actor: actor ?? null };
+}
+
 function main(): void {
   const args = process.argv.slice(2);
   const repo = args[args.indexOf("--repo") + 1];
@@ -152,13 +168,9 @@ function main(): void {
   if (!repo || !pr || !out || repo.startsWith("--") || pr.startsWith("--")) {
     throw new Error("usage: github-threads.ts --repo OWNER/NAME --pr N --out FILE");
   }
-  const [owner, name] = repo.split("/");
-  if (!owner || !name) throw new Error(`repo must be OWNER/NAME, got ${repo}`);
-  const { threads, actor } = fetchThreads(owner, name, Number(pr));
-  if (!actor) console.warn("Could not read the authenticated login; existing threads will not be reused.");
-  const checklist = fetchChecklist(repo, Number(pr));
-  writeFileSync(out, JSON.stringify({ threads, checklist, actor: actor ?? null }, null, 2));
-  console.log(`Fetched ${threads.length} review thread(s)${checklist ? ` and checklist comment ${checklist.id}` : ""}.`);
+  const review = readExistingReview(repo, Number(pr));
+  writeFileSync(out, JSON.stringify(review, null, 2));
+  console.log(`Fetched ${review.threads.length} review thread(s)${review.checklist ? ` and checklist comment ${review.checklist.id}` : ""}.`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

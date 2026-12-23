@@ -84,7 +84,7 @@ function readProgressId(path: string | undefined): number | undefined {
   return Number.isFinite(id) && id > 0 ? id : undefined;
 }
 
-function plan(args: string[]): void {
+export function plan(args: string[]): void {
   const outDir = requireArg("--out-dir", args);
   const payload = readJson<GitHubReviewPayload>(requireArg("--payload", args));
   payload.fileComments ??= [];
@@ -101,7 +101,7 @@ function plan(args: string[]): void {
   writePlan(outDir, result, arg("--head", args) ?? "", pending, true, readProgressId(arg("--progress-id", args)));
 }
 
-function absorb(args: string[]): void {
+export function absorb(args: string[]): void {
   const outDir = requireArg("--out-dir", args);
   const payload = readJson<GitHubReviewPayload>(join(outDir, "deduped-payload.json"));
   const planFile = readJson<{
@@ -146,7 +146,7 @@ export function fallbackIssueBody(payload: GitHubReviewPayload, checklistSection
   return `${[payload.body.trimEnd(), checklist].filter(Boolean).join("\n\n")}\n`;
 }
 
-function fallback(args: string[]): void {
+export function fallback(args: string[]): void {
   const payload = readJson<GitHubReviewPayload>(requireArg("--payload", args));
   payload.fileComments ??= [];
   payload.checklist ??= [];
@@ -316,7 +316,7 @@ export function overviewCommentBody(input: {
  * body the poster PATCHes into it (or posts as a new comment when the id is missing).
  * `--with-inline` appends the payload's line and file findings verbatim.
  */
-function overview(args: string[]): void {
+export function overview(args: string[]): void {
   const bodyPath = arg("--body", args);
   const payloadPath = arg("--payload", args);
   if (!bodyPath && !payloadPath) throw new Error("overview requires --payload or --body");
@@ -400,7 +400,7 @@ export function reviewSubmitBody(payload: GitHubReviewPayload, commentUrl?: stri
   return `${body}\n`;
 }
 
-function reviewBody(args: string[]): void {
+export function reviewBody(args: string[]): void {
   const payload = readJson<GitHubReviewPayload>(requireArg("--payload", args));
   const body = reviewSubmitBody(payload, arg("--comment-url", args), arg("--brief-url", args));
   writeFileSync(requireArg("--out", args), JSON.stringify({ event: "COMMENT", body }, null, 2));
@@ -410,7 +410,7 @@ function reviewBody(args: string[]): void {
  * The checklist section of a previous comment body, or an empty string, so the
  * progress comment can carry it (and its agent notes) while the review runs.
  */
-function checklistSection(args: string[]): void {
+export function checklistSection(args: string[]): void {
   const body = readFileSync(requireArg("--body", args), "utf8");
   writeFileSync(requireArg("--out", args), checklistSectionOf(body));
 }
