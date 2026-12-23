@@ -239,6 +239,40 @@ test("openFindingsSections lists all unresolved threads and this run's posted fi
   assert.equal(sections.split("discussion_r10").length, 2, "reused thread listed once");
 });
 
+test("openFindingsSections sorts existing and new findings by severity, then stable comment ID", () => {
+  const existing = (id: number, severity: string, title: string) => ({
+    commentId: id, body: threadBody(severity, title), resolved: false,
+    author: "github-actions[bot]", path: "a.py", line: id,
+  });
+  const threads = [
+    existing(40, "Medium", "Medium old"),
+    existing(10, "High", "High old"),
+    existing(30, "Critical", "Critical old"),
+    existing(50, "Low", "Low old"),
+    existing(60, "Info", "Info old"),
+    existing(70, "Unknown", "Legacy unknown"),
+    existing(20, "High", "High second"),
+  ];
+  const posted = [
+    { id: 100, body: threadBody("Medium", "Medium new"), path: "b.ts", line: 100 },
+    { id: 110, body: threadBody("High", "High new"), path: "b.ts", line: 110 },
+    { id: 120, body: threadBody("Critical", "Critical new"), path: "b.ts", line: 120 },
+  ];
+  const render = (rows: typeof threads, newRows: typeof posted) => openFindingsSections({
+    threads: rows, posted: newRows, actor: "github-actions",
+  });
+  const sections = render(threads, posted);
+  const rows = sections.split("\n").filter((line) => line.startsWith("- "));
+  const titles = rows.map((row) => [...row.matchAll(/\*\*([^*]+)\*\*/g)][1]?.[1]);
+  assert.deepEqual(titles, [
+    "Critical old", "Critical new",
+    "High old", "High second", "High new",
+    "Medium old", "Medium new",
+    "Low old", "Info old", "Legacy unknown",
+  ]);
+  assert.equal(render([...threads].reverse(), [...posted].reverse()), sections, "input order does not matter");
+});
+
 test("openFindingsSections is empty without findings and skips unlisted resolved threads", () => {
   assert.equal(openFindingsSections({ threads: [], posted: [], actor: "github-actions" }), "");
   const onlyResolved = openFindingsSections({

@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  checklistSectionOf, createReviewRequest, fileCommentRequest, mergeChecklistBody, REVIEW_MARKER,
+  checklistSectionOf, createReviewRequest, fileCommentRequest, mergeChecklistBody, REVIEW_MARKER, severityRank,
   type ChecklistItem, type GitHubReviewPayload,
 } from "./findings.ts";
 import { absorbFileCommentFailures, dedupeThreads, type DedupeResult, type ExistingChecklist, type ExistingThread } from "./thread-dedupe.ts";
@@ -255,6 +255,12 @@ export function openFindingsSections(input: {
     seen.add(row.id);
     open.push({ thread: { body: row.body, path: row.path, line: row.line }, id: row.id, isNew: true });
   }
+  // Existing threads arrive in GitHub API order and new posts in payload order.
+  // Rank their union so an older Medium finding cannot precede a newer High one.
+  // Comment IDs provide a stable tie-break within each severity.
+  open.sort((a, b) =>
+    severityRank(threadSeverityOf(a.thread.body ?? "")) - severityRank(threadSeverityOf(b.thread.body ?? ""))
+    || a.id - b.id);
   if (open.length) {
     sections.push([
       "### Open findings",

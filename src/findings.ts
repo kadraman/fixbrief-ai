@@ -750,6 +750,12 @@ export function reviewOverviewBody(
   return parts.join("\n").trimEnd() + "\n";
 }
 
+/** Severity rank for rendering and ranking; unknown legacy values sort after known severities. */
+export function severityRank(severity: string): number {
+  const index = severities.indexOf(severity.trim().toLowerCase() as FindingSeverity);
+  return index === -1 ? severities.length : index;
+}
+
 /** De-duplicate (highest confidence wins) and rank findings in a fully deterministic order. */
 export function rankFindings(findings: Finding[]): Finding[] {
   const unique = new Map<string, Finding>();
@@ -759,7 +765,7 @@ export function rankFindings(findings: Finding[]): Finding[] {
     if (!existing || finding.confidence > existing.confidence) unique.set(fingerprint, finding);
   }
   return [...unique.values()].sort((a, b) =>
-    severities.indexOf(a.severity) - severities.indexOf(b.severity)
+    severityRank(a.severity) - severityRank(b.severity)
     || b.confidence - a.confidence
     || a.file.localeCompare(b.file)
     || a.line - b.line
