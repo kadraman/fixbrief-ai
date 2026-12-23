@@ -6,9 +6,11 @@
 
 ## Posting surfaces stay in sync
 
-- The posting flow is implemented in `action.yml` and the TypeScript modules it calls — `src/post-review.ts`, `src/post-flow.ts`, `src/action-steps.ts` — plus the local driver `scripts/review-pr.ts`, which imports the same modules. A behavioral change applies to every surface that shares the behavior; update them all in the same change.
+- The posting flow is implemented in `action.yml` and the shared TypeScript modules it calls — including `src/post-review.ts`, `src/post-plan.ts`, `src/thread-dedupe.ts`, `src/post-flow.ts`, `src/github-threads.ts`, `src/progress.ts`, `src/attach-replies.ts`, `src/action-steps.ts`, `src/shell.ts`, and `src/findings.ts` — plus the local driver `scripts/review-pr.ts`, which imports the same modules. A behavioral change applies to every surface that shares the behavior; update them all in the same change.
 - Shared posting modules emit GitHub `::warning::` annotations (plain text in local runs); the local driver prints plain `warning:` messages.
 - `scripts/compute-diffs.sh` is the only remaining shell script; every other entry point runs on Node 22.6+ via `--experimental-strip-types`.
+- The cumulative Open Findings unresolved-thread/posted-comment list in newly published overview bodies is ordered critical → high → medium → low → info → unknown legacy, then ascending comment ID. Checklist-only and resolved sections are not reordered.
+- Submitted review bodies are immutable: never PATCH them; create a new review and use the previous body as history. Quiet synchronize runs leave the earlier review unchanged, so rendering- or ordering-only changes appear in the next non-quiet review.
 
 ## Verification
 
@@ -18,4 +20,10 @@
 ## Protocol markers
 
 - The HTML comment markers `<!-- fixbrief-ai-review -->` (each review body, matched to find the previous round's overview), `<!-- fixbrief-ai-checklist -->` (the editable checklist comment), and `<!-- fixbrief-ai-progress -->` (legacy progress comments, still matched when reading older PRs), plus the `fixbrief-ai:`, `fixbrief-ai-fp:`, `fixbrief-ai-report:` fingerprints are matched by string to reuse comments and dedupe findings across runs. Never rename or reformat them; any new marker must be unique and stable.
-- Checklist authority: a standalone `fixbrief-ai-checklist` comment is canonical whenever one exists. Checklist copies embedded in unified overview or fallback comments are read-only migration snapshots and never outrank it; later checklist edits belong on the standalone comment.
+- The supplied Action and local driver do not set `FIXBRIEF_PROGRESS_COMMENT_ID` or `FIXBRIEF_PROGRESS_COMMENT_FILE` by default. With the required repo/PR/token context, direct-engine, local-driver, and custom-workflow runs honor those variables from the environment or a local `.env`: set the ID variable, or point the FILE variable at an existing file containing that ID; `src/progress.ts` then PATCHes the issue comment.
+- Checklist authority: a standalone `fixbrief-ai-checklist` comment is canonical whenever one exists. Embedded copies never outrank it, and direct edits to them are non-authoritative in that case. When no standalone exists, the selected unified snapshot is the migration input. This is an authority rule, not a guarantee that automation never PATCHes its own fallback comment. Within standalone comments, the latest `updated_at` (falling back to `created_at`) wins; within unified snapshots, only `created_at` is used and `updated_at` is ignored. Missing authority times rank oldest, and the highest comment ID breaks ties within each class. Only the successful non-fallback checklist-update path leaves a unified body untouched and creates a fresh standalone; fallback paths can POST or PATCH embedded fallback bodies instead, including when no standalone exists.
+
+## Known limitations
+
+- If pending-review submission and fallback publishing both fail, `scripts/review-pr.ts --post` can still print a success message and return 0; the Action publish path returns 1. Do not claim this local exit-status path is fixed.
+- Fallback creation/submission and report-back paths can POST or PATCH embedded fallback checklist bodies instead of performing the normal standalone migration, including when no standalone exists. When a standalone does exist, they can target a non-canonical copy whose edits the selector ignores on the next read. Do not claim this fallback targeting/migration limitation is fixed.

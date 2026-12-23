@@ -66,11 +66,11 @@ inputs:
     required: false
     default: "true"
   post-comment:
-    description: "'true' to post the review as a PR comment."
+    description: "'true' to post reviews, threads, checklists, and fallbacks to GitHub; fix-brief generation and artifact upload still follow 'fix-brief'."
     required: false
     default: "true"
   github-token:
-    description: Token used to post the comment (needs pull-requests write).
+    description: "Token used to read existing review state and post reviews or comments (needs pull-requests: write)."
     required: false
     default: ${{ github.token }}
   diff-context-lines:
@@ -145,7 +145,7 @@ runs:
         fi
         bash "$ACTION_PATH/scripts/compute-diffs.sh"
 
-    - name: Set up Node.js for the TypeScript renderer
+    - name: Set up Node.js for the TypeScript entry points
       uses: actions/setup-node@v4
       with:
         node-version: 22
@@ -191,7 +191,7 @@ runs:
         set -euo pipefail
         node --experimental-strip-types "$ACTION_PATH/src/action-steps.ts" run-review
 
-    - name: Post review comment
+    - name: Post review to GitHub
       id: post
       if: inputs.post-comment == 'true' && github.event.pull_request
       shell: bash
@@ -239,10 +239,11 @@ runs:
         FALLBACK: ${{ steps.post.outputs.fallback }}
       run: |
         set -euo pipefail
-        # Copilot-style layout: the overview (open findings, resolved since the last
-        # review, coverage, run footer, fix-brief link) is the review's body, and no
-        # summary comment is posted. Rounds with no line comments create the review
-        # directly with that body; create-review failures PATCH the fallback comment.
+        # Copilot-style normal path: the overview (open findings, resolved since the
+        # last review, coverage, run footer, fix-brief link) is the review's body; no
+        # progress or separate summary comment is created by default. Rounds with no
+        # line comments create the review directly; failures POST or PATCH one fallback
+        # issue comment.
         node --experimental-strip-types "$ACTION_PATH/src/action-steps.ts" publish
 
     - name: Upload debug artifacts

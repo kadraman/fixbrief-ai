@@ -8,18 +8,24 @@
 #
 # On synchronize it reviews only the new commits (before...PR head) when that
 # SHA is still an ancestor of the new head. If every finding already has an
-# unresolved review thread, it stays silent so the earlier review remains.
-# Each round submits one review whose body carries the cumulative summary —
-# the overview, every open finding with a link to its thread (new ones
-# labelled), what resolved since the last review, the run footer, and the
-# fix-brief link — with its inline threads attached (Copilot-style: the
-# overview lives in the review body; no separate summary comment, and batch
-# progress stays in the workflow log). Findings without a thread share one
-# editable checklist comment, linked from the review body. Critical/high and fix-brief
-# medium
-# findings are review threads. A file that is in the diff but whose line is
-# not commentable gets a file comment; other unplaceable findings go into the
-# checklist section of that one comment.
+# unresolved review thread and the checklist gains no items, it stays silent so
+# the earlier immutable review remains (including its formatting and ordering).
+# In the normal path, each non-quiet round submits one review whose body carries
+# the cumulative summary: the overview and every unresolved FixBrief thread,
+# sorted Critical → High → Medium → Low → Info → unknown legacy, then ascending
+# comment ID, with thread links and new labels, resolved findings, the run footer,
+# and the fix-brief link. Checklist-only and resolved sections are not reordered.
+# Inline threads attach to the review (Copilot-style). The supplied Action creates
+# no progress or separate summary comment by default; batch progress stays in the
+# workflow log, and issue comments are used for checklists and fallbacks.
+# Findings without a thread share one editable standalone checklist comment,
+# linked from the review body. Standalone wins whenever present; embedded copies
+# never outrank it and direct edits are non-authoritative in that case. With no
+# standalone, the selected unified snapshot is the migration input. Authority is
+# not mutability: fallback paths can POST/PATCH embedded bodies, including when no
+# standalone exists. Critical/high and fix-brief medium findings are review
+# threads. A file that is in the diff but whose line is not commentable gets a
+# file comment; other unplaceable findings go into the checklist comment.
 # Default consistency-runs is 2: agreement adjusts confidence; critical/high that
 # clear the floor still publish as one-offs. refute defaults to true: one extra
 # call can drop a publishable finding when the checkout shows it is false.
