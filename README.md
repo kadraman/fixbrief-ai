@@ -7,13 +7,13 @@ AI-powered pull request review for GitHub that works with **any model** (OpenAI,
 - **Structured findings:** the model returns canonical Findings (with categories you can allowlist), which FixBrief AI renders into Copilot-style overview, inline comments and suggestions.
 - **Any provider:** two protocols cover nearly everything: `openai` (OpenAI-compatible) and `anthropic`.
 - **Fix brief:** creates a `fix-brief.md` that lists each actionable finding with file, problem, suggested fix and a "done when" check, plus rules that tell the assistant to verify each finding before changing anything.
-- **TypeScript runtime:** the review pipeline, canonical Finding model, and renderers run on Node.js 22 without third-party packages.
+- **TypeScript runtime:** the review pipeline, canonical Finding model, renderers, and posting orchestration run on Node.js 22 without third-party packages.
 
 ## What's included
 
 ```
 action.yml                 composite GitHub Action
-src/                       TypeScript library and engine
+src/                       TypeScript library, engine, and posting orchestration
   fixbrief-ai.ts           review engine (also runs standalone)
   findings.ts              canonical Finding types and GitHub renderer
   confidence.ts            evidence checks and confidence scoring
@@ -21,9 +21,15 @@ src/                       TypeScript library and engine
   refute.ts                disproof pass over findings that would otherwise be published
   difflines.ts             diff line maps and inline comment anchoring
   attach-replies.ts        attach per-finding PR reply commands to fix-brief.md
+  post-plan.ts             dedupe findings into the files the poster uploads
+  github-threads.ts        read existing review threads and the checklist comment
+  post-review.ts           post threads, file comments, and the single PR comment
+  post-flow.ts             build/publish the overview comment and submit the review
+  progress-comment.ts      create, update, and finish the marked progress comment
+  action-steps.ts          the composite action's step glue (run-review, attach, publish)
+  shell.ts                 subprocess helpers shared by the orchestration entry points
 scripts/                   local CLIs and Action helpers
-  review-pr.sh             run against an existing PR from your machine
-  review-pr.ps1            PowerShell equivalent (same flow as review-pr.sh, including --post)
+  review-pr.ts             run against an existing PR from your machine (macOS/Linux/Windows)
   compute-diffs.sh         review diff + GitHub PR anchor diff for Actions
   calibrate.ts             calibration harness for confidence thresholds
 test/                      unit tests (one file per module)
@@ -36,28 +42,30 @@ examples/fixbrief-ai.yml   workflow that uses the action
 
 ## 1. Try it on an existing PR (no workflow needed)
 
-You need the [GitHub CLI](https://cli.github.com) (`gh auth login` done), Node.js 22.6+, and an API key. The scripts use plain `gh api --paginate` and deliberately avoid `--slurp` (which only exists in gh 2.48+), so older `gh` releases work too — verified back to gh 2.4.0.
+You need the [GitHub CLI](https://cli.github.com) (`gh auth login` done), Node.js 22.6+, and an API key. The driver is `scripts/review-pr.ts` (TypeScript), so the same command works on macOS, Linux, and Windows. It uses plain `gh api --paginate` and deliberately avoids `--slurp` (which only exists in gh 2.48+), so older `gh` releases work too — verified back to gh 2.4.0.
 
 ```bash
 cp .env.example .env        # then fill in LLM_API_KEY (LLM_MODEL defaults to gpt-6.1-terra)
 
+# Shorthand for the commands below: npm run review-pr -- <same args>
+
 # See how the diff would be split, without calling any LLM (no key needed):
-scripts/review-pr.sh 123 --repo OWNER/NAME --dry-run
+node --experimental-strip-types scripts/review-pr.ts 123 --repo OWNER/NAME --dry-run
 
 # Run the review. Prints it and saves it; does NOT post to GitHub:
-scripts/review-pr.sh 123 --repo OWNER/NAME
+node --experimental-strip-types scripts/review-pr.ts 123 --repo OWNER/NAME
 
 # Same, from a PR URL:
-scripts/review-pr.sh https://github.com/OWNER/NAME/pull/123
+node --experimental-strip-types scripts/review-pr.ts https://github.com/OWNER/NAME/pull/123
 
 # Post the result as a PR review once you're happy with it.
 # If fix-brief.md was produced, it is uploaded as a secret gist and linked from the review.
 # Note: a gist URL is not access-controlled, so for private repositories the brief
 # stays reachable by anyone who has the URL even after repository access is revoked:
-scripts/review-pr.sh 123 --repo OWNER/NAME --post
+node --experimental-strip-types scripts/review-pr.ts 123 --repo OWNER/NAME --post
 
 # Try a different model without editing .env:
-scripts/review-pr.sh 123 --repo OWNER/NAME --provider anthropic --model <model-name>
+node --experimental-strip-types scripts/review-pr.ts 123 --repo OWNER/NAME --provider anthropic --model <model-name>
 ```
 
 Output goes to `./fixbrief-ai-out/pr-123/`: `review.md`, `fix-brief.md` (if anything was actionable), and the raw `pr.diff`.

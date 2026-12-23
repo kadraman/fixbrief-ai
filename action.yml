@@ -163,7 +163,8 @@ runs:
       run: |
         set -euo pipefail
         # Progress visibility must never prevent the actual review from running.
-        bash "$ACTION_PATH/scripts/progress-comment.sh" || echo "::warning::Could not create the review progress comment."
+        node --experimental-strip-types "$ACTION_PATH/src/progress-comment.ts" start \
+          || echo "::warning::Could not create the review progress comment."
 
     - name: Run review
       id: review
@@ -207,21 +208,7 @@ runs:
         BASE_REF: ${{ github.base_ref }}
       run: |
         set -euo pipefail
-        out="$RUNNER_TEMP/fixbrief-ai"
-        scope="$(cat "$out/scope.txt" 2>/dev/null || echo full)"
-        if [ "$scope" = "incremental" ] && [ -n "${BEFORE_SHA:-}" ]; then
-          SHORT="$(git rev-parse --short "$BEFORE_SHA" 2>/dev/null || echo "${BEFORE_SHA:0:7}")"
-          export REVIEW_SCOPE="Reviewed changes since ${SHORT} (incremental push), not the full pull request."
-        else
-          export REVIEW_SCOPE="Reviewed the full pull request diff against origin/${BASE_REF}."
-        fi
-        node --experimental-strip-types "$ACTION_PATH/src/fixbrief-ai.ts" --diff "$out/pr.diff" --out-dir "$out"
-        echo "review_path=$out/review.md" >> "$GITHUB_OUTPUT"
-        if [ -f "$out/fix-brief.md" ]; then
-          echo "has_brief=true" >> "$GITHUB_OUTPUT"
-          echo "brief_path=$out/fix-brief.md" >> "$GITHUB_OUTPUT"
-        fi
-        echo "review_payload_path=$out/review-payload.json" >> "$GITHUB_OUTPUT"
+        node --experimental-strip-types "$ACTION_PATH/src/action-steps.ts" run-review
 
     - name: Post review comment
       id: post
@@ -231,31 +218,12 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         PR_ACTION: ${{ github.event.action }}
-        REVIEW_PAYLOAD: ${{ steps.review.outputs.review_payload_path }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         REPO: ${{ github.repository }}
         ACTION_PATH: ${{ github.action_path }}
-        HAS_BRIEF: ${{ steps.review.outputs.has_brief }}
       run: |
         set -euo pipefail
-        OUT="$RUNNER_TEMP/fixbrief-ai"
-        # Hold the review pending by omitting event (the string PENDING is HTTP 422).
-        # The review is submitted later with its inline threads and this run's
-        # overview in the body; the cumulative findings list, checklist, and
-        # fix-brief link go into the single PR comment once the artifact URL
-        # exists. A failed create-review sets fallback so the overview is
-        # published from comment.md instead.
-        HEAD_SHA="${{ github.event.pull_request.head.sha }}" \
-          PR_ACTION="$PR_ACTION" \
-          bash "$ACTION_PATH/scripts/post-review.sh" "$OUT" "$ACTION_PATH"
-        set -a
-        # shellcheck disable=SC1091
-        source "$OUT/post-result.env"
-        set +a
-        echo "posted=$posted" >> "$GITHUB_OUTPUT"
-        echo "pending=$pending" >> "$GITHUB_OUTPUT"
-        echo "fallback=${fallback:-false}" >> "$GITHUB_OUTPUT"
-        echo "overview=${overview:-false}" >> "$GITHUB_OUTPUT"
-        echo "review_id=$review_id" >> "$GITHUB_OUTPUT"
+        node --experimental-strip-types "$ACTION_PATH/src/post-review.ts" "$RUNNER_TEMP/fixbrief-ai"
 
     - name: Attach fix-brief report-back
       if: steps.review.outputs.has_brief == 'true'
@@ -265,21 +233,7 @@ runs:
         BRIEF_PATH: ${{ steps.review.outputs.brief_path }}
       run: |
         set -euo pipefail
-        OUT="$RUNNER_TEMP/fixbrief-ai"
-        TARGETS="$OUT/fix-brief-targets.json"
-        COMMENTS="$OUT/posted-comments.json"
-        if [ ! -f "$COMMENTS" ]; then echo "[]" > "$COMMENTS"; fi
-        if [ ! -f "$TARGETS" ]; then
-          echo "No fix-brief-targets.json; skipping report-back attach."
-          exit 0
-        fi
-        CHECKLIST_ARGS=()
-        if [ -f "$OUT/checklist-comment.json" ]; then
-          CHECKLIST_ARGS=(--checklist "$OUT/checklist-comment.json")
-        fi
-        node --experimental-strip-types "$ACTION_PATH/src/attach-replies.ts" \
-          --brief "$BRIEF_PATH" --targets "$TARGETS" --comments "$COMMENTS" \
-          ${CHECKLIST_ARGS[@]+"${CHECKLIST_ARGS[@]}"}
+        node --experimental-strip-types "$ACTION_PATH/src/action-steps.ts" attach
 
     - name: Upload fix brief
       id: upload
@@ -309,81 +263,7 @@ runs:
         # what this run reviewed, its reused-thread notes, the fix-brief link,
         # and a pointer to that comment — so the comment stays the only summary,
         # the way GitHub Copilot keeps its walkthrough in the overview comment.
-        OUT="$RUNNER_TEMP/fixbrief-ai"
-        PAYLOAD="$OUT/deduped-payload.json"
-        if [ ! -f "$PAYLOAD" ]; then PAYLOAD="$REVIEW_PAYLOAD"; fi
-        COMMENT_ID_FILE="$OUT/pr-comment-id"
-        if [ ! -f "$COMMENT_ID_FILE" ]; then COMMENT_ID_FILE="$OUT/progress-comment-id"; fi
-        # previous-body.md was saved by the progress step before this run replaced
-        # the comment, so resolved findings can be told apart from unlisted ones.
-
-        build_overview() {
-          local extra="${1:-}"
-          local args=(--brief-url "${BRIEF_URL:-}" --repo "$REPO" --pr "$PR_NUMBER"
-            --threads "$OUT/existing-review.json" --posted "$OUT/posted-comments.json"
-            --progress-id "$COMMENT_ID_FILE" --out "$OUT/overview-comment.json")
-          if [ -f "$OUT/previous-body.md" ]; then args+=(--previous-body "$OUT/previous-body.md"); fi
-          if [ -z "${REVIEW_ID:-}" ] && [ -f "$OUT/comment.md" ]; then
-            # create-review failed; comment.md already holds the overview and the checklist.
-            node --experimental-strip-types "$ACTION_PATH/src/post-plan.ts" overview \
-              --body "$OUT/comment.md" "${args[@]}"
-          else
-            if [ "$extra" = "with-inline" ]; then
-              # The pending review's own comments are appended verbatim; exclude them
-              # from the open-findings list because the review is deleted afterwards.
-              args+=(--with-inline --drop-posted "$OUT/review-comments.json")
-            fi
-            node --experimental-strip-types "$ACTION_PATH/src/post-plan.ts" overview \
-              --payload "$PAYLOAD" --checklist "$OUT/checklist-plan.json" "${args[@]}"
-          fi
-        }
-
-        publish_overview() {
-          node --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            const row = JSON.parse(readFileSync(process.argv[1], "utf8"));
-            writeFileSync(process.argv[2], row.body);
-            if (row.id) writeFileSync(process.argv[3], String(row.id));
-          ' "$OUT/overview-comment.json" "$OUT/overview-body.md" "$OUT/pr-comment-id"
-          node --input-type=module -e '
-            import { readFileSync, writeFileSync } from "node:fs";
-            writeFileSync(process.argv[2], JSON.stringify({ body: readFileSync(process.argv[1], "utf8") }));
-          ' "$OUT/overview-body.md" "$OUT/issue-comment.json"
-          local id=""
-          if [ -f "$OUT/pr-comment-id" ]; then id="$(cat "$OUT/pr-comment-id")"; fi
-          if [ -n "$id" ]; then
-            if gh api --method PATCH "repos/$REPO/issues/comments/$id" --input "$OUT/issue-comment.json" >/dev/null; then
-              echo "Updated the review comment $id."
-              return 0
-            fi
-            echo "::warning::Could not update review comment $id; posting a new comment instead."
-          fi
-          id="$(gh api --method POST "repos/$REPO/issues/$PR_NUMBER/comments" --input "$OUT/issue-comment.json" --jq .id)"
-          printf '%s\n' "$id" > "$OUT/pr-comment-id"
-          echo "Posted the review comment $id."
-        }
-
-        build_overview
-        publish_overview
-        touch "$OUT/overview-posted"
-        if [ -n "${REVIEW_ID:-}" ]; then
-          COMMENT_ID=""
-          if [ -f "$OUT/pr-comment-id" ]; then COMMENT_ID="$(cat "$OUT/pr-comment-id")"; fi
-          SUBMIT_ARGS=(--payload "$PAYLOAD" --brief-url "${BRIEF_URL:-}" --out "$OUT/review-submit.json")
-          if [ -n "$COMMENT_ID" ]; then
-            SUBMIT_ARGS+=(--comment-url "https://github.com/$REPO/pull/$PR_NUMBER#issuecomment-$COMMENT_ID")
-          fi
-          node --experimental-strip-types "$ACTION_PATH/src/post-plan.ts" review-body "${SUBMIT_ARGS[@]}"
-          if gh api --method POST "repos/$REPO/pulls/$PR_NUMBER/reviews/$REVIEW_ID/events" --input "$OUT/review-submit.json" >"$OUT/submit.out" 2>"$OUT/submit.err"; then
-            echo "Submitted review $REVIEW_ID with its inline threads."
-          else
-            detail="$(tr '\n' ' ' < "$OUT/submit.err")"
-            echo "::warning::Could not submit the pending review (${detail}); moving its inline findings into the review comment and deleting the review."
-            build_overview with-inline
-            publish_overview
-            gh api --method DELETE "repos/$REPO/pulls/$PR_NUMBER/reviews/$REVIEW_ID" >/dev/null || true
-          fi
-        fi
+        node --experimental-strip-types "$ACTION_PATH/src/action-steps.ts" publish
 
     - name: Upload debug artifacts
       if: always() && inputs.debug-artifacts == 'true'
@@ -411,32 +291,4 @@ runs:
         JOB_STATUS: ${{ job.status }}
       run: |
         set -euo pipefail
-        id="$(cat "$OUT_DIR/progress-comment-id" 2>/dev/null || true)"
-        if [ -z "$id" ]; then exit 0; fi
-        # The single PR comment already carries the full review; do not overwrite it.
-        if [ -f "$OUT_DIR/overview-posted" ]; then exit 0; fi
-        if [ "$JOB_STATUS" = "success" ]; then
-          body="$(
-            cat <<EOF
-        <!-- fixbrief-ai-progress -->
-        ## FixBrief AI review complete
-
-        The review finished. See the review above and the workflow run for details.
-
-        [View workflow run]($RUN_URL)
-        EOF
-          )"
-        else
-          body="$(
-            cat <<EOF
-        <!-- fixbrief-ai-progress -->
-        ## FixBrief AI review failed
-
-        The review workflow finished with status \`$JOB_STATUS\`. Check the logs for details.
-
-        [View workflow run]($RUN_URL)
-        EOF
-          )"
-        fi
-        gh api --method PATCH "repos/$REPO/issues/comments/$id" -f body="$body" >/dev/null \
-          || echo "::warning::Could not finish the review progress comment."
+        node --experimental-strip-types "$ACTION_PATH/src/progress-comment.ts" finish

@@ -6,16 +6,14 @@
 
 ## Posting surfaces stay in sync
 
-- The posting flow is implemented in `action.yml`, `scripts/review-pr.sh`, `scripts/review-pr.ps1`, `scripts/post-review.sh`, and `scripts/progress-comment.sh`. A behavioral change applies to every surface that shares the behavior; update them all in the same change.
+- The posting flow is implemented in `action.yml` and the TypeScript modules it calls — `src/post-review.ts`, `src/post-flow.ts`, `src/progress-comment.ts`, `src/action-steps.ts` — plus the local driver `scripts/review-pr.ts`, which imports the same modules. A behavioral change applies to every surface that shares the behavior; update them all in the same change.
+- Shared posting modules emit GitHub `::warning::` annotations (plain text in local runs); the local driver prints plain `warning:` messages.
+- `scripts/compute-diffs.sh` is the only remaining shell script; every other entry point runs on Node 22.6+ via `--experimental-strip-types`.
 
 ## Verification
 
 - `npm test` runs the suite. TypeScript runs directly on Node 22.6+ via `--experimental-strip-types`; there is no build or lint step.
-- After editing shell scripts, check them with `bash -n`; after editing `action.yml`, parse it as YAML.
-
-## PowerShell 5.1
-
-- `scripts/review-pr.ps1` targets Windows PowerShell 5.1: no `??` or ternary operators, no `>` redirects (they write UTF-16 — use `[System.IO.File]::WriteAllText`), property access must be StrictMode-safe, and arrays need `ConvertTo-Json -InputObject`.
+- After editing `scripts/compute-diffs.sh`, check it with `bash -n`; after editing `action.yml`, parse it as YAML.
 
 ## Protocol markers
 
