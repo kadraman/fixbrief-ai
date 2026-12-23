@@ -91,7 +91,11 @@ function fetchThreads(owner: string, name: string, pr: number): { threads: Exist
   return { threads, actor };
 }
 
-/** `gh api --paginate` prints one JSON array per page with no separator. */
+/**
+ * `gh api --paginate` output varies by gh version: older gh prints one JSON array
+ * per page with no separator, newer gh merges all pages into a single array.
+ * Scanning top-level arrays parses both formats.
+ */
 function parseJsonArrays(text: string): Array<{ id?: number; body?: string }> {
   const rows: Array<{ id?: number; body?: string }> = [];
   let depth = 0, start = -1, inString = false, escaped = false;

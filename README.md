@@ -36,7 +36,7 @@ examples/fixbrief-ai.yml   workflow that uses the action
 
 ## 1. Try it on an existing PR (no workflow needed)
 
-You need the [GitHub CLI](https://cli.github.com) (`gh auth login` done), Node.js 22.6+, and an API key.
+You need the [GitHub CLI](https://cli.github.com) (`gh auth login` done), Node.js 22.6+, and an API key. The scripts use plain `gh api --paginate` and deliberately avoid `--slurp` (which only exists in gh 2.48+), so older `gh` releases work too — verified back to gh 2.4.0.
 
 ```bash
 cp .env.example .env        # then fill in LLM_API_KEY (LLM_MODEL defaults to gpt-6.1-terra)

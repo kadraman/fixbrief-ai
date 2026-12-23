@@ -122,6 +122,24 @@ function ConvertTo-JsonObject($Row) {
   return (ConvertTo-Json -InputObject $Row -Depth 8)
 }
 
+# Fetch every page of a REST list endpoint as parsed rows. gh applies --jq per
+# page on every version, so each item arrives as one compact JSON object per
+# line. --slurp is deliberately not used: gh < 2.48.0 does not have it.
+# Returns @{ ok = <call succeeded>; rows = @(<parsed items>) }.
+function Get-GhPagedRows([string]$Endpoint) {
+  $raw = (& gh api --paginate $Endpoint --jq ".[]" 2>$null | Out-String)
+  $ok = ($LASTEXITCODE -eq 0)
+  $rows = @()
+  if ($ok) {
+    foreach ($line in ($raw -split "\r?\n")) {
+      $trimmed = $line.Trim()
+      if (-not $trimmed) { continue }
+      try { $rows += @(ConvertFrom-Json $trimmed) } catch { }
+    }
+  }
+  return @{ ok = $ok; rows = $rows }
+}
+
 # Create or update the single marked PR comment, mirroring scripts/progress-comment.sh.
 # Saves the previous comment body before this run's progress replaces it, so the
 # final overview can tell which listed findings resolved since the last review.
@@ -143,10 +161,9 @@ function Publish-ProgressComment {
   $existingId = ""
   $existingBody = $null
   try {
-    $raw = (& gh api --paginate --slurp "repos/$Repo/issues/$PR/comments" 2>$null | Out-String).Trim()
-    if ($LASTEXITCODE -eq 0 -and $raw) {
-      $rows = @(ConvertFrom-Json $raw | ForEach-Object { $_ })
-      foreach ($row in $rows) {
+    $paged = Get-GhPagedRows "repos/$Repo/issues/$PR/comments"
+    if ($paged.ok) {
+      foreach ($row in $paged.rows) {
         $rowBody = [string](Get-JsonProperty $row "body")
         if ($rowBody.Contains($marker)) {
           $existingId = [string](Get-JsonProperty $row "id")
@@ -512,12 +529,11 @@ if ($Post) {
     if ($LASTEXITCODE -eq 0 -and $resp) {
       $ReviewId = [string]((ConvertFrom-Json $resp).id)
       Write-Host "Created pending review $ReviewId with $lineCount line comment(s) and $fileCount file comment(s) to add."
-      $raw = (& gh api --paginate --slurp "repos/$Repo/pulls/$PR/reviews/$ReviewId/comments" 2>$null | Out-String).Trim()
-      if ($LASTEXITCODE -eq 0 -and $raw) {
+      $paged = Get-GhPagedRows "repos/$Repo/pulls/$PR/reviews/$ReviewId/comments"
+      if ($paged.ok) {
         try {
-          $rows = @(ConvertFrom-Json $raw | ForEach-Object { $_ })
           $mapped = @()
-          foreach ($comment in $rows) {
+          foreach ($comment in $paged.rows) {
             $mapped += @{
               id = (Get-JsonProperty $comment "id")
               body = [string](Get-JsonProperty $comment "body")
