@@ -13,8 +13,8 @@
 # becomes the cumulative summary — the overview, every open finding with a
 # link to its thread (new ones labelled), what resolved since the last review,
 # the checklist section, and the fix-brief link. Each review carries its inline
-# threads plus a run-scoped body: the coverage summary, reused-thread notes,
-# the fix-brief link, and a pointer to that comment. Critical/high and fix-brief
+# threads plus a one-line pointer to that comment (GitHub requires a non-empty
+# review body, so the review cannot be bodyless). Critical/high and fix-brief
 # medium
 # findings are review threads. A file that is in the diff but whose line is
 # not commentable gets a file comment; other unplaceable findings go into the

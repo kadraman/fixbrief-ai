@@ -368,41 +368,21 @@ export function overview(args: string[]): void {
 }
 
 /**
- * Remove one "### heading" section (up to the next heading or the footer) from an
- * overview body. Used by the review body, whose findings-without-a-thread sections
- * live in the checklist section of the cumulative comment instead.
+ * Body of the submitted review: a one-line pointer to the cumulative comment, never
+ * a second summary. GitHub requires a non-empty body when submitting a COMMENT review
+ * (an empty body is rejected with 422), so the review cannot be bodyless; the single
+ * marked comment carries the whole summary — coverage, run footer, findings,
+ * checklist, and the fix-brief link — the way GitHub Copilot keeps its walkthrough
+ * in the overview comment.
  */
-function dropOverviewSection(body: string, heading: string): string {
-  const headingStart = body.indexOf(`\n### ${heading}`);
-  if (headingStart === -1) return body;
-  const rest = body.slice(headingStart + 1);
-  const next = rest.search(/\n### |\n\n---\n/);
-  if (next === -1) return `${body.slice(0, headingStart).trimEnd()}\n`;
-  return `${body.slice(0, headingStart)}${rest.slice(next)}`.replace("\n\n\n---\n", "\n\n---\n");
-}
-
-/**
- * Body of the submitted review: only what is scoped to this run — what it
- * reviewed, its reused-thread notes, the fix-brief link, and a pointer to the
- * cumulative comment. The PR overview and the findings-without-a-thread sections
- * are not repeated here; the single review comment is the only summary, the way
- * GitHub Copilot keeps its walkthrough in the refreshed overview comment.
- */
-export function reviewSubmitBody(payload: GitHubReviewPayload, commentUrl?: string, briefUrl?: string): string {
-  const full = payload.body;
-  const coverage = full.indexOf("**Reviewed changes**");
-  const runScoped = coverage === -1
-    ? full
-    : dropOverviewSection(dropOverviewSection(full.slice(coverage), "Could not place on a changed file"), "Over the inline cap");
-  let body = `## FixBrief AI review\n\n${runScoped.trimEnd()}`;
-  if (commentUrl) body += `\n\n_Current status of every finding: [the FixBrief AI review comment](${commentUrl})._`;
-  if (briefUrl) body = appendBriefDownloadLink(body, briefUrl).trimEnd();
-  return `${body}\n`;
+export function reviewSubmitBody(commentUrl?: string): string {
+  return commentUrl
+    ? `_Inline findings are on the diff. Current status of every finding: [the FixBrief AI review comment](${commentUrl})._\n`
+    : "_Inline findings are on the diff; see the FixBrief AI review comment for the cumulative status._\n";
 }
 
 export function reviewBody(args: string[]): void {
-  const payload = readJson<GitHubReviewPayload>(requireArg("--payload", args));
-  const body = reviewSubmitBody(payload, arg("--comment-url", args), arg("--brief-url", args));
+  const body = reviewSubmitBody(arg("--comment-url", args));
   writeFileSync(requireArg("--out", args), JSON.stringify({ event: "COMMENT", body }, null, 2));
 }
 

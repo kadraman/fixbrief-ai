@@ -24,7 +24,7 @@ export interface FlowOptions {
   commentIdFile: string;
 }
 
-/** The payload the overview and review body are built from: the deduped one when present. */
+/** The payload the overview is built from: the deduped one when present. */
 export function resolvePayloadPath(outDir: string, fallbackPayloadPath: string): string {
   const deduped = join(outDir, "deduped-payload.json");
   return existsSync(deduped) ? deduped : fallbackPayloadPath;
@@ -112,20 +112,18 @@ export function publishOverview(options: { outDir: string; repo: string; pr: str
 export type SubmitStatus = "submitted" | "moved" | "error";
 
 /**
- * Submit the pending review with its inline threads and a run-scoped body pointing at
- * the single PR comment. When the submit fails, the review's inline findings are moved
- * into the review comment and the review is deleted; "error" means that fallback publish
- * failed too, so the pending review was kept. Callers only invoke this with a reviewId.
+ * Submit the pending review with its inline threads and a one-line pointer to the
+ * single PR comment. GitHub requires a non-empty body on COMMENT reviews, so the
+ * review cannot be bodyless; the marked comment carries the whole summary. When the
+ * submit fails, the review's inline findings are moved into the review comment and
+ * the review is deleted; "error" means that fallback publish failed too, so the
+ * pending review was kept. Callers only invoke this with a reviewId.
  */
 export function submitReview(options: FlowOptions): SubmitStatus {
   const { outDir, repo, pr, reviewId } = options;
   const prCommentIdPath = join(outDir, "pr-comment-id");
   const commentId = existsSync(prCommentIdPath) ? readFileSync(prCommentIdPath, "utf8").trim() : "";
-  const submitArgs = [
-    "--payload", options.payloadPath,
-    "--brief-url", options.briefUrl ?? "",
-    "--out", join(outDir, "review-submit.json"),
-  ];
+  const submitArgs = ["--out", join(outDir, "review-submit.json")];
   if (commentId) {
     submitArgs.push("--comment-url", `https://github.com/${repo}/pull/${pr}#issuecomment-${commentId}`);
   }

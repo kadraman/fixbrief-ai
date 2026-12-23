@@ -21,8 +21,6 @@ export interface ReportBackOptions {
   briefPath: string;
   targets: FixBriefTargetsFile;
   comments: ReviewCommentRef[];
-  /** Artifact URL, if already known. The review body includes it when the review is submitted. */
-  briefUrl?: string;
   /** The single checklist issue comment, when this run has findings that are not review threads. */
   checklist?: { id?: number; body: string };
 }

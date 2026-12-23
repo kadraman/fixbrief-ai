@@ -10,7 +10,7 @@
  *   --repo OWNER/NAME     repository (not needed inside a clone, or with a PR URL)
  *   --dry-run             show how the diff would be split; make no LLM calls
  *   --post                post the review as a PR review; uploads fix-brief.md as a
- *                         secret gist and links it from the review body when present
+ *                         secret gist and links it from the review comment when present
  *   --out DIR             output directory (default: ./fixbrief-ai-out/pr-<N>)
  *   --provider NAME       openai | anthropic   (overrides LLM_PROVIDER)
  *   --model NAME          model name           (overrides LLM_MODEL)
@@ -48,7 +48,7 @@ Options:
   --repo OWNER/NAME     repository (not needed inside a clone, or with a PR URL)
   --dry-run             show how the diff would be split; make no LLM calls
   --post                post the review as a PR review; uploads fix-brief.md as a
-                        secret gist and links it from the review body when present
+                        secret gist and links it from the review comment when present
   --out DIR             output directory (default: ./fixbrief-ai-out/pr-<N>)
   --provider NAME       openai | anthropic   (overrides LLM_PROVIDER)
   --model NAME          model name           (overrides LLM_MODEL)
@@ -313,8 +313,8 @@ function main(): number {
     }
 
     // Publish the single PR comment (cumulative overview + checklist + fix-brief
-    // link), then submit the review with its inline threads and a run-scoped body
-    // pointing at that comment.
+    // link), then submit the review with its inline threads and a one-line pointer
+    // to that comment (GitHub requires a non-empty review body).
     const flowOptions = {
       outDir: out,
       repo,

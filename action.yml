@@ -259,9 +259,9 @@ runs:
         set -euo pipefail
         # The single marked PR comment is the cumulative summary (open findings,
         # resolved since the last review, the checklist section, and the fix-brief
-        # link). The review carries its inline threads plus a run-scoped body —
-        # what this run reviewed, its reused-thread notes, the fix-brief link,
-        # and a pointer to that comment — so the comment stays the only summary,
+        # link). The review carries its inline threads plus a one-line pointer to
+        # that comment — GitHub requires a non-empty body on COMMENT reviews, so
+        # the review cannot be bodyless — keeping the comment the only summary,
         # the way GitHub Copilot keeps its walkthrough in the overview comment.
         node --experimental-strip-types "$ACTION_PATH/src/action-steps.ts" publish
 

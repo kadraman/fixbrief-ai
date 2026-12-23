@@ -318,51 +318,35 @@ test("overview CLI inserts the cumulative sections before the footer and strips 
   assert.ok(sectionsAt > -1 && sectionsAt < footerAt, "sections come before the footer");
 });
 
-test("reviewSubmitBody is run-scoped: coverage and still-open stay, PR overview and checklist-only sections drop", () => {
-  const payload = githubReviewPayload(
-    [], 0.85, Number.POSITIVE_INFINITY, undefined,
-    [sig({ id: "RB4", file: "gone.py", title: "unplaceable" }) as any],
-    false, { title: "PR title", body: "PR description", files: [] }, 0.75, [],
+test("reviewSubmitBody is a one-line pointer to the comment, never a second summary", () => {
+  const withUrl = reviewSubmitBody("https://github.com/acme/app/pull/7#issuecomment-910");
+  assert.equal(
+    withUrl,
+    "_Inline findings are on the diff. Current status of every finding: [the FixBrief AI review comment](https://github.com/acme/app/pull/7#issuecomment-910)._\n",
   );
-  payload.body = payload.body.trimEnd()
-    + "\n\n### Still open\n\n- **Shared** — review comment `55`\n\n---\n_Reviewed 3 diff pieces in 1 API call(s)._\n";
-  const body = reviewSubmitBody(
-    payload, "https://github.com/acme/app/pull/7#issuecomment-910", "http://artifact",
+  assert.ok(!withUrl.includes("##"), "no summary heading on the review");
+  const withoutUrl = reviewSubmitBody();
+  assert.equal(
+    withoutUrl,
+    "_Inline findings are on the diff; see the FixBrief AI review comment for the cumulative status._\n",
   );
-  assert.ok(body.startsWith("## FixBrief AI review\n\n**Reviewed changes**"), "the review body starts with the run's coverage");
-  assert.ok(body.includes("### Still open"), "the per-run block stays on the review");
-  assert.ok(!body.includes("PR title") && !body.includes("PR description"), "the PR overview is not repeated on the review");
-  assert.ok(!body.includes("Could not place on a changed file"), "checklist-only findings stay in the comment");
-  assert.ok(!body.includes("unplaceable"), "the dropped section's findings are not duplicated");
-  assert.ok(body.includes("_Reviewed 3 diff pieces"), "the run's footer (scope) stays");
-  assert.match(body, /\[the FixBrief AI review comment\]\(https:\/\/github\.com\/acme\/app\/pull\/7#issuecomment-910\)/);
-  assert.match(body, /\[download fix-brief\.md\]\(http:\/\/artifact\)/);
-  const minimal = reviewSubmitBody(payload);
-  assert.ok(!minimal.includes("the FixBrief AI review comment"), "no pointer without a comment url");
-  assert.ok(!minimal.includes("download fix-brief.md"), "no brief link without a brief url");
+  assert.ok(!withoutUrl.includes("]("), "no link without a comment url");
+  assert.ok(withoutUrl.trim().length > 0, "GitHub requires a non-empty body on COMMENT reviews");
 });
 
-test("review-body CLI writes a COMMENT event with the run-scoped summary", () => {
+test("review-body CLI writes a COMMENT event with the pointer body", () => {
   const dir = mkdtempSync(join(tmpdir(), "fixbrief-review-body-"));
-  const payload = githubReviewPayload(
-    [sig({ id: "RB1", title: "inline one" }) as any], 0.85, Number.POSITIVE_INFINITY, undefined, [],
-    false, { title: "PR title", body: "PR description", files: [] }, 0.75, [],
-  );
-  writeFileSync(join(dir, "review-payload.json"), JSON.stringify(payload));
   const run = spawnSync(process.execPath, [
     "--experimental-strip-types", "src/post-plan.ts", "review-body",
-    "--payload", join(dir, "review-payload.json"),
     "--comment-url", "https://github.com/acme/app/pull/7#issuecomment-910",
-    "--brief-url", "http://artifact",
     "--out", join(dir, "review-submit.json"),
   ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
   const row = JSON.parse(readFileSync(join(dir, "review-submit.json"), "utf8"));
   assert.equal(row.event, "COMMENT");
-  assert.ok(row.body.includes("**Reviewed changes**"), "the run's coverage is carried over");
-  assert.ok(!row.body.includes("PR title") && !row.body.includes("PR description"), "the PR overview is not repeated");
   assert.match(row.body, /#issuecomment-910/);
-  assert.match(row.body, /\[download fix-brief\.md\]\(http:\/\/artifact\)/);
+  assert.ok(!row.body.includes("##"), "no summary heading on the review");
+  assert.ok(row.body.trim().length > 0, "GitHub requires a non-empty body on COMMENT reviews");
 });
 
 test("overview --with-inline --drop-posted leaves the deleted review's comments out of open findings", () => {
