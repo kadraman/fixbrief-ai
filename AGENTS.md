@@ -6,7 +6,7 @@
 
 ## Posting surfaces stay in sync
 
-- The posting flow is implemented in `action.yml` and the TypeScript modules it calls — `src/post-review.ts`, `src/post-flow.ts`, `src/progress-comment.ts`, `src/action-steps.ts` — plus the local driver `scripts/review-pr.ts`, which imports the same modules. A behavioral change applies to every surface that shares the behavior; update them all in the same change.
+- The posting flow is implemented in `action.yml` and the TypeScript modules it calls — `src/post-review.ts`, `src/post-flow.ts`, `src/action-steps.ts` — plus the local driver `scripts/review-pr.ts`, which imports the same modules. A behavioral change applies to every surface that shares the behavior; update them all in the same change.
 - Shared posting modules emit GitHub `::warning::` annotations (plain text in local runs); the local driver prints plain `warning:` messages.
 - `scripts/compute-diffs.sh` is the only remaining shell script; every other entry point runs on Node 22.6+ via `--experimental-strip-types`.
 
@@ -17,4 +17,4 @@
 
 ## Protocol markers
 
-- The HTML comment markers `<!-- fixbrief-ai-progress -->`, `<!-- fixbrief-ai-checklist -->`, and the `fixbrief-ai:`, `fixbrief-ai-fp:`, `fixbrief-ai-report:` fingerprints are matched by string to reuse comments and dedupe findings across runs. Never rename or reformat them; any new marker must be unique and stable.
+- The HTML comment markers `<!-- fixbrief-ai-review -->` (each review body, matched to find the previous round's overview), `<!-- fixbrief-ai-checklist -->` (the editable checklist comment), and `<!-- fixbrief-ai-progress -->` (legacy progress comments, still matched when reading older PRs), plus the `fixbrief-ai:`, `fixbrief-ai-fp:`, `fixbrief-ai-report:` fingerprints are matched by string to reuse comments and dedupe findings across runs. Never rename or reformat them; any new marker must be unique and stable.

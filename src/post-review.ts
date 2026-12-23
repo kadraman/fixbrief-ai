@@ -1,24 +1,26 @@
 #!/usr/bin/env node
 /**
- * Post the review payload in OUT as review threads, file comments, and one PR comment.
- * TypeScript port of scripts/post-review.sh; the composite action (via this CLI) and
- * scripts/review-pr.ts (via postReview()) share this single implementation.
- *
- * The single PR comment (the progress comment) later carries the overview and the
- * checklist section; the review itself is submitted with inline threads only.
+ * Post the review payload in OUT as review threads, file comments, and the review
+ * whose body carries the overview. Restructured to the Copilot-style layout: the
+ * overview lives in the review body and no summary comment is posted. A checklist-only
+ * comment is created on demand when findings could not be attached to a review thread,
+ * so fix-brief report-back keeps an editable surface.
  *
  * CLI: node --experimental-strip-types src/post-review.ts OUT_DIR
  * Env: REPO, PR_NUMBER (required), HEAD_SHA, PR_ACTION (opened|synchronize|reopened), GH_TOKEN.
  * Writes OUT/post-result.env (posted, pending, fallback, overview, review_id),
- * posted-comments.json, and checklist-comment.json when the brief should update the
- * single PR comment; appends the same five outputs to $GITHUB_OUTPUT inside Actions.
+ * posted-comments.json, previous-body.md (the previous round's review body), and
+ * checklist-comment.json when unplaceable findings need an editable checklist comment;
+ * appends the same five outputs to $GITHUB_OUTPUT inside Actions.
  */
 
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readExistingReview } from "./github-threads.ts";
+import { fetchPreviousReviewBody, readExistingReview, type ExistingReviewFile } from "./github-threads.ts";
 import { absorb, fallback, overview, plan } from "./post-plan.ts";
+import { postFallbackComment } from "./post-flow.ts";
+import { PROGRESS_MARKER } from "./progress.ts";
 import { appendOutput, readJsonFile, runGh, SilentExit, writeJsonFile } from "./shell.ts";
 
 export interface PostReviewOptions {
@@ -78,55 +80,6 @@ export function mergePostedComments(outDir: string): void {
   }
 }
 
-/** checklist-comment.json: the single checklist issue comment the report-back brief edits. */
-function writeChecklistFile(outDir: string, id: string, bodyFile: string): void {
-  const body = readFileSync(bodyFile, "utf8");
-  const numeric = Number(id);
-  writeJsonFile(join(outDir, "checklist-comment.json"), {
-    ...(Number.isFinite(numeric) && numeric > 0 ? { id: numeric } : {}),
-    body,
-  });
-}
-
-interface PublishPrCommentResult {
-  ok: boolean;
-  progressId: string;
-}
-
-/**
- * Publish a body into the single PR comment: PATCH the progress comment when it
- * exists, otherwise create one (already marked) so later steps can reuse it.
- */
-function publishPrComment(
-  outDir: string, repo: string, prNumber: string, progressId: string, bodyFile: string,
-): PublishPrCommentResult {
-  const issueCommentPath = join(outDir, "issue-comment.json");
-  writeFileSync(issueCommentPath, JSON.stringify({ body: readFileSync(bodyFile, "utf8") }));
-  if (progressId) {
-    const patched = runGh([
-      "api", "--method", "PATCH", `repos/${repo}/issues/comments/${progressId}`, "--input", issueCommentPath,
-    ]);
-    if (patched.status === 0) {
-      writeFileSync(join(outDir, "pr-comment-id"), `${progressId}\n`);
-      return { ok: true, progressId };
-    }
-    console.log(`::warning::Could not update PR comment ${progressId}.`);
-    return { ok: false, progressId };
-  }
-  const created = runGh([
-    "api", "--method", "POST", `repos/${repo}/issues/${prNumber}/comments`,
-    "--input", issueCommentPath, "--jq", ".id",
-  ]);
-  if (created.status === 0) {
-    const newId = created.stdout.trim();
-    writeFileSync(join(outDir, "progress-comment-id"), `${newId}\n`);
-    writeFileSync(join(outDir, "pr-comment-id"), `${newId}\n`);
-    return { ok: true, progressId: newId };
-  }
-  console.log("::warning::Could not create the PR comment.");
-  return { ok: false, progressId };
-}
-
 /** Save the pending review's own comments (review-comments.json) for the overview and attach steps. */
 function saveReviewComments(outDir: string, repo: string, prNumber: string, reviewId: string): void {
   // No --slurp (gh < 2.48.0 lacks it): --jq runs per page on every gh version,
@@ -173,6 +126,49 @@ function postFileComments(outDir: string, repo: string, prNumber: string): numbe
   return failures.length;
 }
 
+interface ChecklistCommentRef {
+  id?: number;
+  body: string;
+}
+
+/**
+ * Create or update the checklist-only comment for findings that could not be attached
+ * to a review thread, and write checklist-comment.json (the report-back commands edit
+ * this comment in place). An existing checklist-only comment is PATCHed with the merged
+ * body (agent notes preserved by the dedupe merge); an old unified progress comment is
+ * left untouched as history and a fresh checklist-only comment is posted instead.
+ */
+function ensureChecklistComment(
+  outDir: string, repo: string, prNumber: string, existing: ExistingReviewFile, body: string,
+): ChecklistCommentRef {
+  const prior = existing.checklist;
+  const unified = !!prior && prior.body.includes(PROGRESS_MARKER);
+  if (prior && !unified) {
+    const patched = runGh([
+      "api", "--method", "PATCH", `repos/${repo}/issues/comments/${prior.id}`, "-f", `body=${body}`,
+    ]);
+    if (patched.status === 0) {
+      const ref = { id: prior.id, body };
+      writeJsonFile(join(outDir, "checklist-comment.json"), ref);
+      console.log(`Updated the checklist comment ${prior.id}.`);
+      return ref;
+    }
+    console.log(`::warning::Could not update checklist comment ${prior.id}; posting a new one instead.`);
+  }
+  const created = runGh([
+    "api", "--method", "POST", `repos/${repo}/issues/${prNumber}/comments`, "-f", `body=${body}`, "--jq", ".id",
+  ]);
+  if (created.status !== 0) {
+    console.log("::warning::Could not create the checklist comment; the checklist report-back will post its own comment.");
+    return { body };
+  }
+  const id = Number(created.stdout.trim());
+  const ref: ChecklistCommentRef = { ...(Number.isFinite(id) && id > 0 ? { id } : {}), body };
+  writeJsonFile(join(outDir, "checklist-comment.json"), ref);
+  console.log(ref.id ? `Posted the checklist comment ${ref.id}.` : "Posted the checklist comment.");
+  return ref;
+}
+
 /**
  * Run the posting flow. Throws (or raises SilentExit) where the old script would have
  * exited non-zero under set -e; post-result.env is only written on success, as before.
@@ -181,8 +177,9 @@ export function postReview(options: PostReviewOptions): PostResult {
   const { outDir, repo, prNumber } = options;
   const headSha = options.headSha ?? "";
   const prAction = options.prAction || "opened";
-  const progressIdPath = join(outDir, "progress-comment-id");
   const checklistPlanPath = join(outDir, "checklist-plan.json");
+  const existingPath = join(outDir, "existing-review.json");
+  const previousBodyPath = join(outDir, "previous-body.md");
 
   let posted = false;
   let pending = false;
@@ -193,16 +190,24 @@ export function postReview(options: PostReviewOptions): PostResult {
   writeFileSync(join(outDir, "file-comment-failures.json"), "[]\n");
   rmSync(join(outDir, "checklist-comment.json"), { force: true });
 
-  let progressId = existsSync(progressIdPath) ? readFileSync(progressIdPath, "utf8").trim() : "";
-
-  const existingPath = join(outDir, "existing-review.json");
+  let existing: ExistingReviewFile = { threads: [], checklist: null, actor: null };
   try {
-    const review = readExistingReview(repo, Number(prNumber));
-    writeJsonFile(existingPath, review);
-    console.log(`Fetched ${review.threads.length} review thread(s)${review.checklist ? ` and checklist comment ${review.checklist.id}` : ""}.`);
+    existing = readExistingReview(repo, Number(prNumber));
+    writeJsonFile(existingPath, existing);
+    console.log(`Fetched ${existing.threads.length} review thread(s)${existing.checklist ? ` and checklist comment ${existing.checklist.id}` : ""}.`);
   } catch {
     console.log("::warning::Could not read existing review threads; posting without dedupe.");
     writeFileSync(existingPath, '{"threads":[],"checklist":null}\n');
+  }
+
+  // The previous round's review body drives the resolved-since-last-review section.
+  // Reviews are immutable, so each round posts a new one and this body is the history.
+  try {
+    const previousBody = fetchPreviousReviewBody(repo, Number(prNumber), existing.actor ?? undefined);
+    if (previousBody) writeFileSync(previousBodyPath, previousBody);
+    else rmSync(previousBodyPath, { force: true });
+  } catch {
+    rmSync(previousBodyPath, { force: true });
   }
 
   plan([
@@ -212,7 +217,6 @@ export function postReview(options: PostReviewOptions): PostResult {
     "--head", headSha,
     "--repo", repo,
     "--pr", prNumber,
-    "--progress-id", progressIdPath,
     "--pending", "true",
   ]);
 
@@ -225,7 +229,8 @@ export function postReview(options: PostReviewOptions): PostResult {
   let checklistBody = readJsonFile<{ body?: string }>(checklistPlanPath).body ?? "";
   let includeChecklist = readJsonFile<{ includeInBrief?: boolean }>(checklistPlanPath).includeInBrief === true;
 
-  if (quiet && prAction === "synchronize") {
+  const quietSkip = quiet && prAction === "synchronize";
+  if (quietSkip) {
     console.log("Nothing new to post on this push; leaving the earlier review in place.");
   } else {
     writeFileSync(join(outDir, "file-posted.json"), "[]\n");
@@ -246,7 +251,7 @@ export function postReview(options: PostReviewOptions): PostResult {
       } else {
         const errText = readFileSync(createErrPath, "utf8");
         const detail = errText.length > 0 ? errText.replace(/\n/g, " ") : "";
-        console.log(`::warning::create-review failed${detail ? `: ${detail}` : ""}. Posting the overview as the single PR comment instead.`);
+        console.log(`::warning::create-review failed${detail ? `: ${detail}` : ""}. Posting the overview as one issue comment instead.`);
         fallback([
           "--payload", join(outDir, "deduped-payload.json"),
           "--checklist", checklistPlanPath,
@@ -255,7 +260,7 @@ export function postReview(options: PostReviewOptions): PostResult {
         fallbackMode = true;
       }
     } else {
-      console.log("No line comments to post; the overview will be published as the single PR comment.");
+      console.log("No line comments to post; the overview will be submitted as the review body.");
     }
     if (!fallbackMode && fileCount !== 0) {
       const failureCount = postFileComments(outDir, repo, prNumber);
@@ -265,7 +270,6 @@ export function postReview(options: PostReviewOptions): PostResult {
           "--failures", join(outDir, "file-comment-failures.json"),
           "--existing", existingPath,
           "--head", headSha,
-          "--progress-id", progressIdPath,
           "--pending", "true",
         ]);
         checklistBody = readJsonFile<{ body?: string }>(checklistPlanPath).body ?? "";
@@ -273,48 +277,36 @@ export function postReview(options: PostReviewOptions): PostResult {
       }
     }
     if (fallbackMode) {
-      // The overview comment also carries the checklist; attach-replies edits this comment.
+      // Fallback: the overview goes into one editable issue comment with the checklist
+      // section embedded, so report-back keeps an editable surface. The publish step
+      // PATCHes this comment later with the final body (fix-brief link included).
       overview([
         "--body", join(outDir, "comment.md"),
-        "--progress-id", progressIdPath,
+        "--checklist", checklistPlanPath,
+        "--repo", repo,
+        "--pr", prNumber,
+        "--threads", existingPath,
+        "--posted", join(outDir, "posted-comments.json"),
+        ...(existsSync(previousBodyPath) ? ["--previous-body", previousBodyPath] : []),
         "--out", join(outDir, "overview-comment.json"),
       ]);
       const row = readJsonFile<{ body?: string }>(join(outDir, "overview-comment.json"));
-      const fallbackBodyPath = join(outDir, "fallback-body.md");
-      writeFileSync(fallbackBodyPath, row.body ?? "");
-      const published = publishPrComment(outDir, repo, prNumber, progressId, fallbackBodyPath);
-      if (!published.ok) throw new SilentExit();
-      progressId = published.progressId;
-      writeChecklistFile(outDir, progressId, join(outDir, "comment.md"));
-      console.log(`Published the overview as the single PR comment ${progressId}.`);
+      if (!postFallbackComment(outDir, repo, prNumber, row.body ?? "")) throw new SilentExit();
+      const idPath = join(outDir, "pr-comment-id");
+      const id = existsSync(idPath) ? readFileSync(idPath, "utf8").trim() : "";
+      writeJsonFile(join(outDir, "checklist-comment.json"), {
+        ...(id ? { id: Number(id) } : {}),
+        body: readFileSync(join(outDir, "comment.md"), "utf8"),
+      });
+      console.log(`Published the overview as one issue comment ${id}.`);
     } else if (includeChecklist && checklistBody !== "") {
-      if (!progressId) {
-        // The progress comment was never created; publish the single PR comment now so
-        // the report-back brief can target it by id (the submit step updates it later).
-        overview([
-          "--payload", join(outDir, "deduped-payload.json"),
-          "--checklist", checklistPlanPath,
-          "--progress-id", progressIdPath,
-          "--out", join(outDir, "overview-comment.json"),
-        ]);
-        const row = readJsonFile<{ body?: string }>(join(outDir, "overview-comment.json"));
-        const earlyPath = join(outDir, "overview-early.md");
-        writeFileSync(earlyPath, row.body ?? "");
-        const published = publishPrComment(outDir, repo, prNumber, progressId, earlyPath);
-        progressId = published.progressId;
-        if (!published.ok) {
-          console.log("::warning::Could not create the PR comment; the checklist report-back will post its own comment.");
-        }
-      }
-      const checklistBodyPath = join(outDir, "checklist-body.md");
-      writeFileSync(checklistBodyPath, checklistBody);
-      writeChecklistFile(outDir, progressId, checklistBodyPath);
+      ensureChecklistComment(outDir, repo, prNumber, existing, checklistBody);
     }
   }
 
   mergePostedComments(outDir);
 
-  const result: PostResult = { posted, pending, fallback: fallbackMode, overview: true, reviewId };
+  const result: PostResult = { posted, pending, fallback: fallbackMode, overview: !quietSkip, reviewId };
   writeFileSync(join(outDir, "post-result.env"), [
     `posted=${result.posted}`,
     `pending=${result.pending}`,

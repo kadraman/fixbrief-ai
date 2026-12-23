@@ -10,7 +10,7 @@
  *   --repo OWNER/NAME     repository (not needed inside a clone, or with a PR URL)
  *   --dry-run             show how the diff would be split; make no LLM calls
  *   --post                post the review as a PR review; uploads fix-brief.md as a
- *                         secret gist and links it from the review comment when present
+ *                         secret gist and links it from the review body when present
  *   --out DIR             output directory (default: ./fixbrief-ai-out/pr-<N>)
  *   --provider NAME       openai | anthropic   (overrides LLM_PROVIDER)
  *   --model NAME          model name           (overrides LLM_MODEL)
@@ -32,11 +32,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runAttachReplies } from "../src/attach-replies.ts";
 import {
-  buildOverview, publishOverview, resolveCommentIdFile, resolvePayloadPath, submitReview,
+  buildOverview, createReviewWithBody, postFallbackComment, resolvePayloadPath, submitReview,
 } from "../src/post-flow.ts";
 import { postReview } from "../src/post-review.ts";
-import { ensureProgressComment } from "../src/progress-comment.ts";
-import { run, runGh, runNodeScript, SilentExit } from "../src/shell.ts";
+import { readJsonFile, run, runGh, runNodeScript, SilentExit } from "../src/shell.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ENGINE = join(ROOT, "src", "fixbrief-ai.ts");
@@ -48,7 +47,7 @@ Options:
   --repo OWNER/NAME     repository (not needed inside a clone, or with a PR URL)
   --dry-run             show how the diff would be split; make no LLM calls
   --post                post the review as a PR review; uploads fix-brief.md as a
-                        secret gist and links it from the review comment when present
+                        secret gist and links it from the review body when present
   --out DIR             output directory (default: ./fixbrief-ai-out/pr-<N>)
   --provider NAME       openai | anthropic   (overrides LLM_PROVIDER)
   --model NAME          model name           (overrides LLM_MODEL)
@@ -58,8 +57,9 @@ Options:
 Configuration comes from environment variables or a .env file next to this
 repo's root (or in the current directory). See .env.example.
 
---post keeps one marked PR comment (progress while running, then the cumulative
-overview), exactly like the GitHub Action.
+--post submits one review whose body carries the cumulative overview (Copilot-style:
+the overview lives in the review body, no separate summary comment), exactly like the
+GitHub Action.
 
 Requires: gh (authenticated), Node.js 22.6+, and for non-dry runs LLM_API_KEY + LLM_MODEL.`;
 
@@ -217,25 +217,12 @@ function main(): number {
   }
   console.log(`  diff: ${statSync(diffPath).size} bytes`);
 
-  // --post keeps one marked PR comment (progress while running, then the review
-  // overview), exactly like the GitHub Action.
+  // --post submits one review whose body carries the overview, exactly like the
+  // GitHub Action. No progress comment is created; progress stays in this log.
   if (post && !dryRun) {
     if (!process.env.GH_TOKEN) {
       const token = runGh(["auth", "token"]);
       process.env.GH_TOKEN = token.status === 0 ? token.stdout.trim() : "";
-    }
-    const progressId = ensureProgressComment({
-      repo,
-      prNumber: pr,
-      outDir: out,
-      runUrl: "",
-      // The old script ran progress-comment.sh with 2>/dev/null locally.
-      warn: () => {},
-    });
-    if (progressId !== null) {
-      process.env.FIXBRIEF_PROGRESS_COMMENT_FILE = join(out, "progress-comment-id");
-    } else {
-      console.log("  warning: could not create the progress comment; the overview will be posted as a new comment");
     }
   }
 
@@ -267,9 +254,9 @@ function main(): number {
       die("review-payload.json is missing; cannot post");
     }
 
-    // Same posting path as the GitHub Action: threads, file comments, and the one
-    // marked PR comment. opened (not synchronize) so an explicit --post still
-    // publishes a review when every finding already has an open thread.
+    // Same posting path as the GitHub Action: threads, file comments, and the review
+    // whose body carries the overview. opened (not synchronize) so an explicit --post
+    // still publishes a review when every finding already has an open thread.
     console.log("Posting the review...");
     const result = postReview({ outDir: out, repo, prNumber: pr, headSha, prAction: "opened" });
     const reviewId = result.reviewId;
@@ -312,9 +299,10 @@ function main(): number {
       }
     }
 
-    // Publish the single PR comment (cumulative overview + checklist + fix-brief
-    // link), then submit the review with its inline threads and a one-line pointer
-    // to that comment (GitHub requires a non-empty review body).
+    // Build the overview, then submit it as the review body (Copilot-style). Issue
+    // comments appear only as fallbacks: a create-review failure already posted one in
+    // postReview (PATCH it with the final body), a submit failure is handled inside
+    // submitReview, and rounds with no line comments create the review directly.
     const flowOptions = {
       outDir: out,
       repo,
@@ -322,19 +310,20 @@ function main(): number {
       reviewId,
       briefUrl,
       payloadPath: resolvePayloadPath(out, payloadPath),
-      commentIdFile: resolveCommentIdFile(out),
+      embedChecklist: result.fallback,
     };
     buildOverview(flowOptions);
-    if (!publishOverview(flowOptions)) {
-      if (reviewId) {
-        die(`could not publish the review comment; pending review ${reviewId} was kept (submit it on ${url})`);
-      }
-      die("could not publish the review comment");
-    }
     if (reviewId) {
       const status = submitReview(flowOptions);
       if (status === "error") {
         console.log(`warning: keeping pending review ${reviewId} (its findings are only visible to you)`);
+      }
+    } else {
+      const body = readJsonFile<{ body?: string }>(join(out, "overview-comment.json")).body ?? "";
+      if (result.fallback) {
+        if (!postFallbackComment(out, repo, pr, body)) die("could not publish the review comment");
+      } else if (!createReviewWithBody(flowOptions)) {
+        die("could not publish the review comment");
       }
     }
     console.log(`Posted the review to ${url}`);

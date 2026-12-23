@@ -9,12 +9,13 @@
 # On synchronize it reviews only the new commits (before...PR head) when that
 # SHA is still an ancestor of the new head. If every finding already has an
 # unresolved review thread, it stays silent so the earlier review remains.
-# The PR keeps one comment: it shows progress while the review runs and then
-# becomes the cumulative summary — the overview, every open finding with a
-# link to its thread (new ones labelled), what resolved since the last review,
-# the checklist section, and the fix-brief link. Each review carries its inline
-# threads plus a one-line pointer to that comment (GitHub requires a non-empty
-# review body, so the review cannot be bodyless). Critical/high and fix-brief
+# Each round submits one review whose body carries the cumulative summary —
+# the overview, every open finding with a link to its thread (new ones
+# labelled), what resolved since the last review, the run footer, and the
+# fix-brief link — with its inline threads attached (Copilot-style: the
+# overview lives in the review body; no separate summary comment, and batch
+# progress stays in the workflow log). Findings without a thread share one
+# editable checklist comment, linked from the review body. Critical/high and fix-brief
 # medium
 # findings are review threads. A file that is in the diff but whose line is
 # not commentable gets a file comment; other unplaceable findings go into the

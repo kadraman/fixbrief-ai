@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CHECKLIST_MARKER } from "./findings.ts";
+import { CHECKLIST_MARKER, REVIEW_MARKER } from "./findings.ts";
 import { PROGRESS_MARKER } from "./progress.ts";
 import type { ExistingThread } from "./thread-dedupe.ts";
 
@@ -96,8 +96,8 @@ function fetchThreads(owner: string, name: string, pr: number): { threads: Exist
  * per page with no separator, newer gh merges all pages into a single array.
  * Scanning top-level arrays parses both formats.
  */
-function parseJsonArrays(text: string): Array<{ id?: number; body?: string }> {
-  const rows: Array<{ id?: number; body?: string }> = [];
+function parseJsonArrays<T>(text: string): T[] {
+  const rows: T[] = [];
   let depth = 0, start = -1, inString = false, escaped = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
@@ -112,7 +112,7 @@ function parseJsonArrays(text: string): Array<{ id?: number; body?: string }> {
     else if (ch === "]") {
       depth--;
       if (depth === 0 && start >= 0) {
-        const page = JSON.parse(text.slice(start, i + 1)) as Array<{ id?: number; body?: string }>;
+        const page = JSON.parse(text.slice(start, i + 1)) as T[];
         rows.push(...page);
         start = -1;
       }
@@ -141,7 +141,37 @@ export function pickChecklistComment(rows: Array<{ id?: number; body?: string }>
 
 function fetchChecklist(repo: string, pr: number): { id: number; body: string } | null {
   const raw = gh(["api", "--paginate", `repos/${repo}/issues/${pr}/comments`]);
-  return pickChecklistComment(parseJsonArrays(raw));
+  return pickChecklistComment(parseJsonArrays<{ id?: number; body?: string }>(raw));
+}
+
+interface ReviewRow {
+  id?: number;
+  body?: string;
+  submitted_at?: string;
+  user?: { login?: string } | null;
+}
+
+/**
+ * The body of the most recent FixBrief review by this actor, or null. Reviews are
+ * immutable and each round posts a new one, so the previous round's body is the
+ * history later runs read for the resolved-since-last-review section. The reviews
+ * list is chronological, so the last match is the latest.
+ */
+export function pickPreviousReviewBody(rows: ReviewRow[], actor?: string): string | null {
+  const mine = rows.filter((row) => {
+    if (!row.body?.includes(REVIEW_MARKER)) return false;
+    if (!actor) return true;
+    const login = row.user?.login;
+    return !!login && login.trim().toLowerCase() === actor.trim().toLowerCase();
+  });
+  if (!mine.length) return null;
+  return mine[mine.length - 1].body ?? null;
+}
+
+/** Fetch the previous FixBrief review's body (best effort; null when there is none). */
+export function fetchPreviousReviewBody(repo: string, pr: number, actor?: string): string | null {
+  const raw = gh(["api", "--paginate", `repos/${repo}/pulls/${pr}/reviews`]);
+  return pickPreviousReviewBody(parseJsonArrays<ReviewRow>(raw), actor);
 }
 
 export interface ExistingReviewFile {

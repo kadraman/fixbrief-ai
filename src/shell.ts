@@ -1,6 +1,6 @@
 /**
  * Subprocess and file helpers shared by the TypeScript orchestration entry points
- * (src/post-review.ts, src/post-flow.ts, src/progress-comment.ts, src/action-steps.ts,
+ * (src/post-review.ts, src/post-flow.ts, src/action-steps.ts,
  * scripts/review-pr.ts) — the layer the bash and PowerShell drivers used to provide.
  */
 

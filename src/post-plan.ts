@@ -5,11 +5,10 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  checklistSectionOf, createReviewRequest, fileCommentRequest, mergeChecklistBody,
+  checklistSectionOf, createReviewRequest, fileCommentRequest, mergeChecklistBody, REVIEW_MARKER,
   type ChecklistItem, type GitHubReviewPayload,
 } from "./findings.ts";
 import { absorbFileCommentFailures, dedupeThreads, type DedupeResult, type ExistingChecklist, type ExistingThread } from "./thread-dedupe.ts";
-import { PROGRESS_MARKER } from "./progress.ts";
 import { appendBriefDownloadLink } from "./attach-replies.ts";
 
 interface ExistingReview {
@@ -291,30 +290,36 @@ function insertBeforeFooter(body: string, block: string): string {
 }
 
 /**
- * Body of the single PR comment that carries the overview (and the checklist section).
- * Starts with the progress marker so the next run reuses this comment. `inline`
- * findings are appended verbatim so a failed review submit does not lose them.
+ * Body of the submitted review: the full overview, marked so later runs can find the
+ * previous one (reviews are immutable, so each round posts a new review and the previous
+ * body is the history). The checklist is either embedded (`checklist`, for the editable
+ * fallback issue comment) or linked (`checklistUrl`, for the review body, whose checklist
+ * lives in the editable checklist comment). `inline` findings are appended verbatim so a
+ * failed review submit does not lose them.
  */
-export function overviewCommentBody(input: {
+export function reviewOverviewBody(input: {
   body: string;
   inline?: InlineFinding[];
   checklist?: string;
+  checklistUrl?: string;
   briefUrl?: string;
 }): string {
-  let full = `${PROGRESS_MARKER}\n${input.body.trimEnd()}`;
+  let full = `${REVIEW_MARKER}\n${input.body.trimEnd()}`;
   for (const finding of input.inline ?? []) {
     const at = typeof finding.line === "number" ? `${finding.path}:${finding.line}` : finding.path;
     full += `\n\n---\n\n**\`${at}\`**\n\n${finding.body.trim()}`;
   }
   if (input.checklist?.trim()) full += `\n\n${input.checklist.trim()}`;
+  if (input.checklistUrl) full += `\n\n_Findings without a review thread: [the checklist comment](${input.checklistUrl})._`;
   if (input.briefUrl) full = appendBriefDownloadLink(full, input.briefUrl).trimEnd();
   return `${full}\n`;
 }
 
 /**
- * Assemble overview-comment.json: the progress comment id (when known) plus the
- * body the poster PATCHes into it (or posts as a new comment when the id is missing).
- * `--with-inline` appends the payload's line and file findings verbatim.
+ * Assemble overview-comment.json: the overview body that becomes the submitted review's
+ * body (or the fallback issue comment's body). `--with-inline` appends the payload's line
+ * and file findings verbatim; `--checklist` embeds the checklist section, `--checklist-url`
+ * links to the checklist comment instead.
  */
 export function overview(args: string[]): void {
   const bodyPath = arg("--body", args);
@@ -324,6 +329,7 @@ export function overview(args: string[]): void {
   const rawBody = bodyPath ? readFileSync(bodyPath, "utf8") : payload!.body;
   const checklistPath = arg("--checklist", args);
   const checklistBody = checklistPath ? readJson<{ body?: string }>(checklistPath).body ?? "" : "";
+  const checklistUrl = arg("--checklist-url", args);
   const threadsPath = arg("--threads", args);
   const threadsFile = threadsPath ? readJson<{ threads?: ThreadRef[]; actor?: string | null }>(threadsPath) : undefined;
   const postedPath = arg("--posted", args);
@@ -357,38 +363,19 @@ export function overview(args: string[]): void {
     : [];
   let overviewBody = stripStillOpenBlock(rawBody);
   if (sections) overviewBody = insertBeforeFooter(overviewBody, sections);
-  const body = overviewCommentBody({
+  const body = reviewOverviewBody({
     body: overviewBody,
     inline,
     checklist: checklistBody,
+    checklistUrl,
     briefUrl: arg("--brief-url", args),
   });
-  const id = readProgressId(arg("--progress-id", args));
-  writeFileSync(requireArg("--out", args), JSON.stringify({ ...(id ? { id } : {}), body }, null, 2));
+  writeFileSync(requireArg("--out", args), JSON.stringify({ body }, null, 2));
 }
 
 /**
- * Body of the submitted review: a one-line pointer to the cumulative comment, never
- * a second summary. GitHub requires a non-empty body when submitting a COMMENT review
- * (an empty body is rejected with 422), so the review cannot be bodyless; the single
- * marked comment carries the whole summary — coverage, run footer, findings,
- * checklist, and the fix-brief link — the way GitHub Copilot keeps its walkthrough
- * in the overview comment.
- */
-export function reviewSubmitBody(commentUrl?: string): string {
-  return commentUrl
-    ? `_Inline findings are on the diff. Current status of every finding: [the FixBrief AI review comment](${commentUrl})._\n`
-    : "_Inline findings are on the diff; see the FixBrief AI review comment for the cumulative status._\n";
-}
-
-export function reviewBody(args: string[]): void {
-  const body = reviewSubmitBody(arg("--comment-url", args));
-  writeFileSync(requireArg("--out", args), JSON.stringify({ event: "COMMENT", body }, null, 2));
-}
-
-/**
- * The checklist section of a previous comment body, or an empty string, so the
- * progress comment can carry it (and its agent notes) while the review runs.
+ * The checklist section of a previous comment or review body, or an empty string.
+ * Used to carry checklist items (and agent notes) across runs.
  */
 export function checklistSection(args: string[]): void {
   const body = readFileSync(requireArg("--body", args), "utf8");
@@ -402,9 +389,8 @@ function main(): void {
   else if (command === "absorb") absorb(args.slice(1));
   else if (command === "fallback") fallback(args.slice(1));
   else if (command === "overview") overview(args.slice(1));
-  else if (command === "review-body") reviewBody(args.slice(1));
   else if (command === "checklist-section") checklistSection(args.slice(1));
-  else throw new Error("usage: post-plan.ts plan|absorb|fallback|overview|review-body|checklist-section ...");
+  else throw new Error("usage: post-plan.ts plan|absorb|fallback|overview|checklist-section ...");
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

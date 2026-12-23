@@ -3,7 +3,7 @@
  * Glue for the composite action's steps that used to be inline bash in action.yml:
  *   run-review  compute REVIEW_SCOPE, run the engine, write the step outputs
  *   attach      attach the fix-brief report-back commands
- *   publish     build/publish the single review comment and submit the pending review
+ *   publish     build the overview and submit it as the review body (or fallback comment)
  * All environment-driven, so action.yml keeps only one-line node invocations.
  */
 
@@ -11,8 +11,10 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runAttachReplies } from "./attach-replies.ts";
-import { buildOverview, publishOverview, resolveCommentIdFile, submitReview } from "./post-flow.ts";
-import { appendOutput, run, runNodeScript } from "./shell.ts";
+import {
+  buildOverview, createReviewWithBody, postFallbackComment, submitReview,
+} from "./post-flow.ts";
+import { appendOutput, readJsonFile, run, runNodeScript } from "./shell.ts";
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 const ENGINE = join(MODULE_DIR, "fixbrief-ai.ts");
@@ -90,10 +92,16 @@ function attach(): number {
   return runAttachReplies(args);
 }
 
-/** The action's "Publish the single review comment and submit the review" step. */
+/**
+ * The action's "Submit the review with its overview body" step. The overview lives in
+ * the review body (Copilot-style); issue comments appear only as fallbacks. Three cases:
+ * a pending review to submit, a fallback issue comment to update, or a review to create
+ * directly with the overview body (rounds with no line comments).
+ */
 function publish(): number {
   const out = outDir();
   const reviewId = process.env.REVIEW_ID ?? "";
+  const fallbackMode = process.env.FALLBACK === "true";
   // PAYLOAD falls back to REVIEW_PAYLOAD only when the deduped payload is missing,
   // so REVIEW_PAYLOAD is read lazily, like the old step's set -u reference.
   const dedupedPath = join(out, "deduped-payload.json");
@@ -104,15 +112,21 @@ function publish(): number {
     reviewId,
     briefUrl: process.env.BRIEF_URL ?? "",
     payloadPath: existsSync(dedupedPath) ? dedupedPath : env("REVIEW_PAYLOAD"),
-    commentIdFile: resolveCommentIdFile(out),
+    embedChecklist: fallbackMode,
   };
   buildOverview(options);
-  if (!publishOverview(options)) return 1;
-  writeFileSync(join(out, "overview-posted"), "");
   if (reviewId) {
     const status = submitReview(options);
     if (status === "error") return 1;
+    return 0;
   }
+  const body = readJsonFile<{ body?: string }>(join(out, "overview-comment.json")).body ?? "";
+  if (fallbackMode) {
+    // PATCH the fallback comment with the final overview (fix-brief link included).
+    if (!postFallbackComment(out, options.repo, options.pr, body)) return 1;
+    return 0;
+  }
+  if (!createReviewWithBody(options)) return 1;
   return 0;
 }
 

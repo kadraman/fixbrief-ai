@@ -4,8 +4,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { githubReviewPayload, renderChecklistBody, checklistItemFromFinding } from "../src/findings.ts";
-import { fallbackIssueBody, openFindingsSections, overviewCommentBody, reviewSubmitBody, stripStillOpenBlock } from "../src/post-plan.ts";
+import { githubReviewPayload, renderChecklistBody, checklistItemFromFinding, REVIEW_MARKER } from "../src/findings.ts";
+import { fallbackIssueBody, openFindingsSections, reviewOverviewBody, stripStillOpenBlock } from "../src/post-plan.ts";
 
 const PROGRESS_MARKER = "<!-- fixbrief-ai-progress -->";
 const BRIEF_HEADING = "**Fix brief for an AI assistant:**";
@@ -15,26 +15,28 @@ const sig = (o: any) => ({
   title: "Channel layout", description: "Even-length mono buffers were treated as stereo.", ...o,
 });
 
-test("overviewCommentBody puts the marker first, then the checklist section and the brief link", () => {
-  const body = overviewCommentBody({
+test("reviewOverviewBody puts the review marker first, then checklist, checklist link, and the brief link", () => {
+  const body = reviewOverviewBody({
     body: "## FixBrief AI review\n\nOverview text.\n",
     checklist: "### FixBrief findings without a review thread\n\nitem",
+    checklistUrl: "https://github.com/acme/app/pull/7#issuecomment-42",
     briefUrl: "http://artifact",
   });
-  assert.ok(body.startsWith(`${PROGRESS_MARKER}\n## FixBrief AI review`));
+  assert.ok(body.startsWith(`${REVIEW_MARKER}\n## FixBrief AI review`));
   assert.match(body, /Overview text\./);
   assert.match(body, /### FixBrief findings without a review thread/);
+  assert.match(body, /\[the checklist comment\]\(https:\/\/github\.com\/acme\/app\/pull\/7#issuecomment-42\)/);
   assert.ok(body.indexOf("Overview text.") < body.indexOf("### FixBrief findings"));
   assert.match(body, /\[download fix-brief\.md\]\(http:\/\/artifact\)/);
   assert.ok(body.endsWith("\n"));
 });
 
-test("overviewCommentBody skips the empty checklist and the missing brief link", () => {
-  const body = overviewCommentBody({ body: "Overview.\n", checklist: "  ", briefUrl: "" });
-  assert.equal(body, `${PROGRESS_MARKER}\nOverview.\n`);
+test("reviewOverviewBody skips the empty checklist, the missing checklist link, and the missing brief link", () => {
+  const body = reviewOverviewBody({ body: "Overview.\n", checklist: "  ", briefUrl: "" });
+  assert.equal(body, `${REVIEW_MARKER}\nOverview.\n`);
 });
 
-test("plan reuses the progress comment and keeps only the checklist section of the old comment", () => {
+test("plan keeps only the checklist section of the old comment and carries the checklist comment id", () => {
   const dir = mkdtempSync(join(tmpdir(), "fixbrief-plan-"));
   const payload = githubReviewPayload(
     [], 0.85, Number.POSITIVE_INFINITY, undefined, [sig({ id: "RB2", title: "Off diff" }) as any],
@@ -60,7 +62,6 @@ test("plan reuses the progress comment and keeps only the checklist section of t
   writeFileSync(join(dir, "existing-review.json"), JSON.stringify({
     threads: [], checklist: { id: 4242, body: oldComment }, actor: "github-actions",
   }));
-  writeFileSync(join(dir, "progress-comment-id"), "777\n");
   const run = spawnSync(process.execPath, [
     "--experimental-strip-types", "src/post-plan.ts", "plan",
     "--payload", join(dir, "review-payload.json"),
@@ -68,13 +69,12 @@ test("plan reuses the progress comment and keeps only the checklist section of t
     "--out-dir", dir,
     "--repo", "acme/app",
     "--pr", "7",
-    "--progress-id", join(dir, "progress-comment-id"),
     "--pending", "true",
   ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
   const plan = JSON.parse(readFileSync(join(dir, "checklist-plan.json"), "utf8"));
   assert.equal(plan.action, "update");
-  assert.equal(plan.commentId, 777);
+  assert.equal(plan.commentId, 4242);
   assert.match(plan.body, /Old item/);
   assert.match(plan.body, /fixed in 0e1f2e3/);
   assert.match(plan.body, /Off diff/);
@@ -83,7 +83,7 @@ test("plan reuses the progress comment and keeps only the checklist section of t
   assert.ok(plan.body.includes("<!-- fixbrief-ai-checklist -->"));
 });
 
-test("overview assembles the single PR comment from the payload, the checklist plan, and the progress id", () => {
+test("overview assembles the review body from the payload and the checklist plan", () => {
   const dir = mkdtempSync(join(tmpdir(), "fixbrief-overview-"));
   const payload = githubReviewPayload(
     [], 0.85, Number.POSITIVE_INFINITY, undefined, [sig({ id: "RB2", title: "Off diff" }) as any],
@@ -91,13 +91,11 @@ test("overview assembles the single PR comment from the payload, the checklist p
   );
   writeFileSync(join(dir, "review-payload.json"), JSON.stringify(payload));
   writeFileSync(join(dir, "existing-review.json"), JSON.stringify({ threads: [], checklist: null }));
-  writeFileSync(join(dir, "progress-comment-id"), "777\n");
   const plan = spawnSync(process.execPath, [
     "--experimental-strip-types", "src/post-plan.ts", "plan",
     "--payload", join(dir, "review-payload.json"),
     "--existing", join(dir, "existing-review.json"),
     "--out-dir", dir,
-    "--progress-id", join(dir, "progress-comment-id"),
     "--pending", "true",
   ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
   assert.equal(plan.status, 0, plan.stderr);
@@ -106,20 +104,18 @@ test("overview assembles the single PR comment from the payload, the checklist p
     "--payload", join(dir, "deduped-payload.json"),
     "--checklist", join(dir, "checklist-plan.json"),
     "--brief-url", "http://artifact",
-    "--progress-id", join(dir, "progress-comment-id"),
     "--out", join(dir, "overview-comment.json"),
   ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
   assert.equal(overview.status, 0, overview.stderr);
   const row = JSON.parse(readFileSync(join(dir, "overview-comment.json"), "utf8"));
-  assert.equal(row.id, 777);
-  assert.ok(row.body.startsWith(`${PROGRESS_MARKER}\n`));
+  assert.ok(row.body.startsWith(`${REVIEW_MARKER}\n`));
   assert.ok(row.body.includes(payload.body.trim()), "the overview body is carried over");
   assert.match(row.body, /Off diff/);
   assert.match(row.body, /\[download fix-brief\.md\]\(http:\/\/artifact\)/);
   assert.ok(row.body.indexOf(payload.body.trim()) < row.body.indexOf("Off diff"));
 });
 
-test("overview omits the id when no progress comment exists and republishes a fallback body verbatim", () => {
+test("overview republishes a fallback body verbatim under the review marker", () => {
   const dir = mkdtempSync(join(tmpdir(), "fixbrief-overview-noid-"));
   writeFileSync(join(dir, "comment.md"), "Overview with inline findings.\n");
   const overview = spawnSync(process.execPath, [
@@ -129,12 +125,11 @@ test("overview omits the id when no progress comment exists and republishes a fa
   ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
   assert.equal(overview.status, 0, overview.stderr);
   const row = JSON.parse(readFileSync(join(dir, "overview-comment.json"), "utf8"));
-  assert.equal(row.id, undefined);
-  assert.equal(row.body, `${PROGRESS_MARKER}\nOverview with inline findings.\n`);
+  assert.equal(row.body, `${REVIEW_MARKER}\nOverview with inline findings.\n`);
 });
 
-test("overviewCommentBody appends inline findings before the checklist section", () => {
-  const body = overviewCommentBody({
+test("reviewOverviewBody appends inline findings before the checklist section", () => {
+  const body = reviewOverviewBody({
     body: "Overview.\n",
     inline: [
       { path: "a.py", line: 4, body: "Line finding." },
@@ -143,7 +138,7 @@ test("overviewCommentBody appends inline findings before the checklist section",
     checklist: "### FixBrief findings without a review thread\n\nitem",
     briefUrl: "http://artifact",
   });
-  assert.ok(body.startsWith(`${PROGRESS_MARKER}\nOverview.`));
+  assert.ok(body.startsWith(`${REVIEW_MARKER}\nOverview.`));
   assert.match(body, /---\n\n\*\*`a\.py:4`\*\*\n\nLine finding\./);
   assert.match(body, /---\n\n\*\*`b\.py`\*\*\n\nFile finding\./);
   const inlineAt = body.indexOf("**`a.py:4`**");
@@ -201,17 +196,14 @@ test("overview CLI --with-inline appends the payload's line and file findings", 
   assert.equal(payload.comments.length, 1);
   assert.equal(payload.fileComments.length, 1);
   writeFileSync(join(dir, "review-payload.json"), JSON.stringify(payload));
-  writeFileSync(join(dir, "progress-comment-id"), "777\n");
   const run = spawnSync(process.execPath, [
     "--experimental-strip-types", "src/post-plan.ts", "overview",
     "--payload", join(dir, "review-payload.json"),
     "--with-inline",
-    "--progress-id", join(dir, "progress-comment-id"),
     "--out", join(dir, "overview-comment.json"),
   ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
   const row = JSON.parse(readFileSync(join(dir, "overview-comment.json"), "utf8"));
-  assert.equal(row.id, 777);
   assert.match(row.body, /---\n\n\*\*`a\.py:4`\*\*\n\n/);
   assert.match(row.body, /---\n\n\*\*`a\.py`\*\*\n\n/);
   assert.ok(row.body.indexOf("`a.py:4`") < row.body.indexOf("**`a.py`**"), "line findings come first");
@@ -298,14 +290,12 @@ test("overview CLI inserts the cumulative sections before the footer and strips 
     actor: "github-actions",
   }));
   writeFileSync(join(dir, "posted-comments.json"), JSON.stringify([]));
-  writeFileSync(join(dir, "progress-comment-id"), "777\n");
   const run = spawnSync(process.execPath, [
     "--experimental-strip-types", "src/post-plan.ts", "overview",
     "--payload", join(dir, "review-payload.json"),
     "--repo", "acme/app", "--pr", "7",
     "--threads", join(dir, "existing-review.json"),
     "--posted", join(dir, "posted-comments.json"),
-    "--progress-id", join(dir, "progress-comment-id"),
     "--out", join(dir, "overview-comment.json"),
   ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
@@ -316,37 +306,6 @@ test("overview CLI inserts the cumulative sections before the footer and strips 
   const sectionsAt = row.body.indexOf("### Open findings");
   const footerAt = row.body.indexOf("\n---\n");
   assert.ok(sectionsAt > -1 && sectionsAt < footerAt, "sections come before the footer");
-});
-
-test("reviewSubmitBody is a one-line pointer to the comment, never a second summary", () => {
-  const withUrl = reviewSubmitBody("https://github.com/acme/app/pull/7#issuecomment-910");
-  assert.equal(
-    withUrl,
-    "_Inline findings are on the diff. Current status of every finding: [the FixBrief AI review comment](https://github.com/acme/app/pull/7#issuecomment-910)._\n",
-  );
-  assert.ok(!withUrl.includes("##"), "no summary heading on the review");
-  const withoutUrl = reviewSubmitBody();
-  assert.equal(
-    withoutUrl,
-    "_Inline findings are on the diff; see the FixBrief AI review comment for the cumulative status._\n",
-  );
-  assert.ok(!withoutUrl.includes("]("), "no link without a comment url");
-  assert.ok(withoutUrl.trim().length > 0, "GitHub requires a non-empty body on COMMENT reviews");
-});
-
-test("review-body CLI writes a COMMENT event with the pointer body", () => {
-  const dir = mkdtempSync(join(tmpdir(), "fixbrief-review-body-"));
-  const run = spawnSync(process.execPath, [
-    "--experimental-strip-types", "src/post-plan.ts", "review-body",
-    "--comment-url", "https://github.com/acme/app/pull/7#issuecomment-910",
-    "--out", join(dir, "review-submit.json"),
-  ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
-  assert.equal(run.status, 0, run.stderr);
-  const row = JSON.parse(readFileSync(join(dir, "review-submit.json"), "utf8"));
-  assert.equal(row.event, "COMMENT");
-  assert.match(row.body, /#issuecomment-910/);
-  assert.ok(!row.body.includes("##"), "no summary heading on the review");
-  assert.ok(row.body.trim().length > 0, "GitHub requires a non-empty body on COMMENT reviews");
 });
 
 test("overview --with-inline --drop-posted leaves the deleted review's comments out of open findings", () => {
@@ -363,7 +322,6 @@ test("overview --with-inline --drop-posted leaves the deleted review's comments 
   writeFileSync(join(dir, "review-comments.json"), JSON.stringify([
     { id: 501, body: threadBody("High", "pending finding"), path: "a.py", line: 4 },
   ]));
-  writeFileSync(join(dir, "progress-comment-id"), "777\n");
   const run = spawnSync(process.execPath, [
     "--experimental-strip-types", "src/post-plan.ts", "overview",
     "--payload", join(dir, "review-payload.json"),
@@ -371,7 +329,6 @@ test("overview --with-inline --drop-posted leaves the deleted review's comments 
     "--posted", join(dir, "posted-comments.json"),
     "--drop-posted", join(dir, "review-comments.json"),
     "--with-inline",
-    "--progress-id", join(dir, "progress-comment-id"),
     "--out", join(dir, "overview-comment.json"),
   ], { cwd: join(import.meta.dirname, ".."), encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);

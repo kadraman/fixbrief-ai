@@ -110,6 +110,9 @@ const icons: Record<FindingSeverity, string> = {
 /** Hidden marker on the one checklist issue comment. */
 export const CHECKLIST_MARKER = "<!-- fixbrief-ai-checklist -->";
 
+/** Hidden marker on each submitted review body, so later runs find the previous overview. */
+export const REVIEW_MARKER = "<!-- fixbrief-ai-review -->";
+
 /** Path form used for cross-run thread identity. A leading `./` is ignored; `a/` and `b/` are real directories. */
 export function threadKeyPath(file: string): string {
   return file.replace(/^\.\//, "");

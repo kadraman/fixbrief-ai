@@ -150,22 +150,6 @@ runs:
       with:
         node-version: 22
 
-    - name: Show review progress
-      if: inputs.post-comment == 'true' && github.event.pull_request
-      shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.github-token }}
-        REPO: ${{ github.repository }}
-        PR_NUMBER: ${{ github.event.pull_request.number }}
-        OUT_DIR: ${{ runner.temp }}/fixbrief-ai
-        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        ACTION_PATH: ${{ github.action_path }}
-      run: |
-        set -euo pipefail
-        # Progress visibility must never prevent the actual review from running.
-        node --experimental-strip-types "$ACTION_PATH/src/progress-comment.ts" start \
-          || echo "::warning::Could not create the review progress comment."
-
     - name: Run review
       id: review
       shell: bash
@@ -188,9 +172,6 @@ runs:
         FIX_BRIEF: ${{ inputs.fix-brief }}
         ANCHOR_DIFF_FILE: ${{ runner.temp }}/fixbrief-ai/anchor.diff
         GH_TOKEN: ${{ inputs.github-token }}
-        FIXBRIEF_PROGRESS_COMMENT_FILE: ${{ runner.temp }}/fixbrief-ai/progress-comment-id
-        GITHUB_API_URL: ${{ github.api_url }}
-        GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         CONTEXT_CHARS: ${{ inputs.context-chars }}
         CONTEXT_DEFINITIONS: ${{ inputs.context-definitions }}
         DEFINITION_LINES: ${{ inputs.definition-lines }}
@@ -244,7 +225,7 @@ runs:
         path: ${{ steps.review.outputs.brief_path }}
         retention-days: 14
 
-    - name: Publish the single review comment and submit the review
+    - name: Submit the review with its overview body
       if: ${{ !cancelled() && steps.post.outputs.overview == 'true' }}
       shell: bash
       env:
@@ -255,14 +236,13 @@ runs:
         REVIEW_ID: ${{ steps.post.outputs.review_id }}
         REVIEW_PAYLOAD: ${{ steps.review.outputs.review_payload_path }}
         BRIEF_URL: ${{ steps.upload.outputs.artifact-url }}
+        FALLBACK: ${{ steps.post.outputs.fallback }}
       run: |
         set -euo pipefail
-        # The single marked PR comment is the cumulative summary (open findings,
-        # resolved since the last review, the checklist section, and the fix-brief
-        # link). The review carries its inline threads plus a one-line pointer to
-        # that comment — GitHub requires a non-empty body on COMMENT reviews, so
-        # the review cannot be bodyless — keeping the comment the only summary,
-        # the way GitHub Copilot keeps its walkthrough in the overview comment.
+        # Copilot-style layout: the overview (open findings, resolved since the last
+        # review, coverage, run footer, fix-brief link) is the review's body, and no
+        # summary comment is posted. Rounds with no line comments create the review
+        # directly with that body; create-review failures PATCH the fallback comment.
         node --experimental-strip-types "$ACTION_PATH/src/action-steps.ts" publish
 
     - name: Upload debug artifacts
@@ -277,18 +257,3 @@ runs:
           ${{ runner.temp }}/fixbrief-ai/scope.txt
         retention-days: 7
         if-no-files-found: ignore
-
-    - name: Finish review progress
-      if: always() && inputs.post-comment == 'true' && github.event.pull_request
-      shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.github-token }}
-        REPO: ${{ github.repository }}
-        PR_NUMBER: ${{ github.event.pull_request.number }}
-        OUT_DIR: ${{ runner.temp }}/fixbrief-ai
-        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        ACTION_PATH: ${{ github.action_path }}
-        JOB_STATUS: ${{ job.status }}
-      run: |
-        set -euo pipefail
-        node --experimental-strip-types "$ACTION_PATH/src/progress-comment.ts" finish
