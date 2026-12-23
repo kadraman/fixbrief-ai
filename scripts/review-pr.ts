@@ -32,10 +32,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runAttachReplies } from "../src/attach-replies.ts";
 import {
-  buildOverview, createReviewWithBody, postFallbackComment, resolvePayloadPath, submitReview,
+  buildOverview, postFallbackComment, publishBodyOnlyReview, resolvePayloadPath, submitReview,
 } from "../src/post-flow.ts";
 import { postReview } from "../src/post-review.ts";
-import { readJsonFile, run, runGh, runNodeScript, SilentExit } from "../src/shell.ts";
+import { readJsonFile, run, runGh, runGhToFile, runNodeScript, runToFile, SilentExit } from "../src/shell.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ENGINE = join(ROOT, "src", "fixbrief-ai.ts");
@@ -192,8 +192,7 @@ function main(): number {
   // 20k lines); fall back to a local git diff when you're inside a clone.
   const diffPath = join(out, "pr.diff");
   const diffErrPath = join(out, "gh-diff.err");
-  const fetched = runGh(["pr", "diff", pr, ...repoArgs]);
-  writeFileSync(diffPath, fetched.stdout);
+  const fetched = runGhToFile(["pr", "diff", pr, ...repoArgs], diffPath);
   writeFileSync(diffErrPath, fetched.stderr);
   if (fetched.status !== 0) {
     console.log(`  gh pr diff failed: ${fetched.stderr.slice(0, 200)}`);
@@ -205,12 +204,13 @@ function main(): number {
       if (run("git", ["fetch", "--quiet", "origin", base]).status !== 0) {
         die(`git fetch of base branch '${base}' failed`);
       }
-      const diff = run("git", ["diff", "--no-color", `origin/${base}...refs/fixbrief-ai/pr-${pr}`]);
+      const diff = runToFile(
+        "git", ["diff", "--no-color", `origin/${base}...refs/fixbrief-ai/pr-${pr}`], diffPath,
+      );
       if (diff.status !== 0) {
         process.stderr.write(diff.stderr);
         return diff.status;
       }
-      writeFileSync(diffPath, diff.stdout);
     } else {
       die(`could not fetch the diff; run this inside a clone of ${repo} to enable the git fallback`);
     }
@@ -302,7 +302,8 @@ function main(): number {
     // Build the overview, then submit it as the review body (Copilot-style). Issue
     // comments appear only as fallbacks: a create-review failure already posted one in
     // postReview (PATCH it with the final body), a submit failure is handled inside
-    // submitReview, and rounds with no line comments create the review directly.
+    // submitReview, and rounds with no line comments create the review directly (or
+    // publish the same overview as a fallback issue comment if that creation fails).
     const flowOptions = {
       outDir: out,
       repo,
@@ -322,7 +323,7 @@ function main(): number {
       const body = readJsonFile<{ body?: string }>(join(out, "overview-comment.json")).body ?? "";
       if (result.fallback) {
         if (!postFallbackComment(out, repo, pr, body)) die("could not publish the review comment");
-      } else if (!createReviewWithBody(flowOptions)) {
+      } else if (!publishBodyOnlyReview(flowOptions)) {
         die("could not publish the review comment");
       }
     }

@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseThreadPage, pickChecklistComment, pickPreviousReviewBody } from "../src/github-threads.ts";
+import {
+  isUnifiedChecklistComment, parseThreadPage, pickChecklistComment, pickPreviousReviewBody,
+} from "../src/github-threads.ts";
 
 test("parseThreadPage keeps a null current line and the original line", () => {
   const parsed = parseThreadPage({
@@ -23,18 +25,35 @@ test("parseThreadPage keeps a null current line and the original line", () => {
   assert.equal(parsed.actor, "github-actions");
 });
 
-test("pickChecklistComment prefers the unified comment over a legacy checklist comment", () => {
-  const legacy = { id: 11, body: "<!-- fixbrief-ai-checklist --> old items" };
+test("pickChecklistComment prefers checklist-only comments over legacy unified comments", () => {
+  const checklist = { id: 11, body: "<!-- fixbrief-ai-checklist --> old items" };
+  const newerChecklist = { id: 12, body: "<!-- fixbrief-ai-checklist --> agent updates" };
   const unified = {
     id: 7,
     body: "<!-- fixbrief-ai-progress -->\noverview\n<!-- fixbrief-ai-checklist --> items",
   };
-  const plain = { id: 12, body: "a human comment" };
-  assert.deepEqual(pickChecklistComment([legacy, plain, unified]), unified);
-  assert.deepEqual(pickChecklistComment([plain, legacy]), legacy);
-  assert.deepEqual(pickChecklistComment([legacy, { id: 13, body: "another human comment" }]), legacy);
+  const plain = { id: 13, body: "a human comment" };
+  assert.deepEqual(pickChecklistComment([checklist, plain, unified]), checklist);
+  assert.deepEqual(pickChecklistComment([unified, plain, checklist]), checklist, "order does not restore the legacy preference");
+  assert.deepEqual(pickChecklistComment([checklist, newerChecklist, unified]), newerChecklist, "the newest checklist-only comment wins");
+  assert.deepEqual(pickChecklistComment([plain, unified]), unified, "unified is the fallback when no checklist-only comment exists");
+  assert.deepEqual(pickChecklistComment([plain, checklist]), checklist);
+  assert.deepEqual(pickChecklistComment([checklist, { id: 14, body: "another human comment" }]), checklist);
   assert.equal(pickChecklistComment([plain]), null);
   assert.equal(pickChecklistComment([]), null);
+});
+
+test("pickChecklistComment keeps review-marker fallback overviews out of the checklist-only class", () => {
+  const fallback = {
+    id: 20,
+    body: "<!-- fixbrief-ai-review -->\nfallback overview\n<!-- fixbrief-ai-checklist --> embedded items",
+  };
+  const checklist = { id: 21, body: "<!-- fixbrief-ai-checklist --> editable items" };
+  assert.equal(isUnifiedChecklistComment(fallback.body), true);
+  assert.equal(isUnifiedChecklistComment(checklist.body), false);
+  assert.deepEqual(pickChecklistComment([fallback, checklist]), checklist);
+  assert.deepEqual(pickChecklistComment([checklist, fallback]), checklist);
+  assert.deepEqual(pickChecklistComment([fallback]), fallback, "a unified fallback remains the last-resort checklist source");
 });
 
 test("pickPreviousReviewBody returns the latest marked review by the actor", () => {

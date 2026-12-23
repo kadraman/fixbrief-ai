@@ -121,22 +121,28 @@ function parseJsonArrays<T>(text: string): T[] {
   return rows;
 }
 
+/** True for an overview comment with an embedded checklist, not a checklist-only comment. */
+export function isUnifiedChecklistComment(body: string): boolean {
+  return body.includes(PROGRESS_MARKER) || body.includes(REVIEW_MARKER);
+}
+
 /**
- * Pick the comment that carries the checklist. The unified overview comment
- * (progress marker + checklist marker) wins over a legacy checklist-only
- * comment; otherwise the last checklist comment wins, as before.
+ * Pick the comment that carries the checklist. A checklist-only comment is the
+ * post-migration editable surface and wins over a unified overview comment (legacy
+ * progress or new review-marker fallback); the unified comment is used only when no
+ * checklist-only comment exists. Within each class, the last comment wins, as before.
  */
 export function pickChecklistComment(rows: Array<{ id?: number; body?: string }>): { id: number; body: string } | null {
-  let legacy: { id: number; body: string } | null = null;
+  let checklistOnly: { id: number; body: string } | null = null;
   let unified: { id: number; body: string } | null = null;
   for (const comment of rows) {
     const body = comment.body ?? "";
     if (!comment.id || !body.includes(CHECKLIST_MARKER)) continue;
     const row = { id: comment.id, body };
-    if (body.includes(PROGRESS_MARKER)) unified = row;
-    else legacy = row;
+    if (isUnifiedChecklistComment(body)) unified = row;
+    else checklistOnly = row;
   }
-  return unified ?? legacy;
+  return checklistOnly ?? unified;
 }
 
 function fetchChecklist(repo: string, pr: number): { id: number; body: string } | null {

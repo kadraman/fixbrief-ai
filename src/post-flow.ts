@@ -47,9 +47,9 @@ function readOverviewBody(outDir: string): string {
 
 /**
  * Assemble overview-comment.json via post-plan's overview command. When create-review
- * failed (no reviewId) and comment.md exists, that body is used directly; otherwise the
- * payload. withInline appends the pending review's own findings verbatim (used when the
- * review submit failed and the review is about to be deleted).
+ * failed (no reviewId, fallback mode) and comment.md exists, that body is used directly;
+ * otherwise the payload is used. withInline appends the pending review's own findings
+ * verbatim (used when the review submit failed and the review is about to be deleted).
  */
 export function buildOverview(options: FlowOptions & { withInline?: boolean }): void {
   const { outDir, repo, pr, reviewId } = options;
@@ -65,16 +65,18 @@ export function buildOverview(options: FlowOptions & { withInline?: boolean }): 
   // so resolved findings can be told apart from unlisted ones.
   const previousBody = join(outDir, "previous-body.md");
   if (existsSync(previousBody)) args.push("--previous-body", previousBody);
+  if (!reviewId && options.embedChecklist && existsSync(join(outDir, "comment.md"))) {
+    // create-review failed; comment.md already holds the overview and the checklist.
+    // Do not append either checklist form again when republishing this body. Requiring
+    // fallback mode also keeps a stale comment.md from overriding a later body-only run.
+    runOverviewPlan(["--body", join(outDir, "comment.md"), ...args]);
+    return;
+  }
   if (options.embedChecklist) {
     args.push("--checklist", join(outDir, "checklist-plan.json"));
   } else {
     const url = checklistUrl(outDir, repo, pr);
     if (url) args.push("--checklist-url", url);
-  }
-  if (!reviewId && existsSync(join(outDir, "comment.md"))) {
-    // create-review failed; comment.md already holds the overview and the checklist.
-    runOverviewPlan(["--body", join(outDir, "comment.md"), ...args]);
-    return;
   }
   if (options.withInline) {
     // The pending review's own comments are appended verbatim; exclude them from the
@@ -165,4 +167,16 @@ export function createReviewWithBody(options: FlowOptions): string | null {
   if (!id) return null;
   console.log(`Submitted review ${id} with its overview body.`);
   return id;
+}
+
+/**
+ * Publish a round with no line comments. If direct review creation fails, post the
+ * already assembled overview as one editable issue comment. In particular, do not
+ * rebuild it with an embedded checklist: report-back may already target the linked
+ * checklist comment, and copying the section would leave two competing surfaces.
+ * Returns true when either the review or the fallback comment was published.
+ */
+export function publishBodyOnlyReview(options: FlowOptions): boolean {
+  if (createReviewWithBody(options)) return true;
+  return postFallbackComment(options.outDir, options.repo, options.pr, readOverviewBody(options.outDir));
 }

@@ -17,10 +17,11 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fetchPreviousReviewBody, readExistingReview, type ExistingReviewFile } from "./github-threads.ts";
+import {
+  fetchPreviousReviewBody, isUnifiedChecklistComment, readExistingReview, type ExistingReviewFile,
+} from "./github-threads.ts";
 import { absorb, fallback, overview, plan } from "./post-plan.ts";
 import { postFallbackComment } from "./post-flow.ts";
-import { PROGRESS_MARKER } from "./progress.ts";
 import { appendOutput, readJsonFile, runGh, SilentExit, writeJsonFile } from "./shell.ts";
 
 export interface PostReviewOptions {
@@ -135,14 +136,15 @@ interface ChecklistCommentRef {
  * Create or update the checklist-only comment for findings that could not be attached
  * to a review thread, and write checklist-comment.json (the report-back commands edit
  * this comment in place). An existing checklist-only comment is PATCHed with the merged
- * body (agent notes preserved by the dedupe merge); an old unified progress comment is
- * left untouched as history and a fresh checklist-only comment is posted instead.
+ * body (agent notes preserved by the dedupe merge); a unified overview comment (legacy
+ * progress or review-marker fallback) is left untouched as history and a fresh
+ * checklist-only comment is posted instead.
  */
 function ensureChecklistComment(
   outDir: string, repo: string, prNumber: string, existing: ExistingReviewFile, body: string,
 ): ChecklistCommentRef {
   const prior = existing.checklist;
-  const unified = !!prior && prior.body.includes(PROGRESS_MARKER);
+  const unified = !!prior && isUnifiedChecklistComment(prior.body);
   if (prior && !unified) {
     const patched = runGh([
       "api", "--method", "PATCH", `repos/${repo}/issues/comments/${prior.id}`, "-f", `body=${body}`,
@@ -278,11 +280,11 @@ export function postReview(options: PostReviewOptions): PostResult {
     }
     if (fallbackMode) {
       // Fallback: the overview goes into one editable issue comment with the checklist
-      // section embedded, so report-back keeps an editable surface. The publish step
-      // PATCHes this comment later with the final body (fix-brief link included).
+      // section embedded, so report-back keeps an editable surface. comment.md already
+      // contains that section; do not append the checklist plan a second time. The
+      // publish step PATCHes this comment later with the final body (fix-brief link included).
       overview([
         "--body", join(outDir, "comment.md"),
-        "--checklist", checklistPlanPath,
         "--repo", repo,
         "--pr", prNumber,
         "--threads", existingPath,

@@ -5,7 +5,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 
 export interface RunResult {
   /** Exit code; 1 when the process could not be spawned or was killed by a signal. */
@@ -32,9 +32,48 @@ export function run(command: string, args: string[], options: { input?: string; 
   };
 }
 
+/**
+ * Run a command with stdout redirected straight to a file. Unlike run(), this does
+ * not buffer stdout in memory, so large diffs are not subject to maxBuffer.
+ */
+export function runToFile(
+  command: string,
+  args: string[],
+  stdoutPath: string,
+  options: { input?: string; cwd?: string } = {},
+): RunResult {
+  const fd = openSync(stdoutPath, "w");
+  try {
+    const result = spawnSync(command, args, {
+      input: options.input,
+      cwd: options.cwd,
+      encoding: "utf8",
+      maxBuffer: 20 * 1024 * 1024,
+      stdio: [options.input === undefined ? "ignore" : "pipe", fd, "pipe"],
+    });
+    return {
+      status: result.status ?? 1,
+      stdout: "",
+      stderr: result.stderr ?? "",
+      ...(result.error ? { error: result.error } : {}),
+    };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** Run the GitHub CLI. Authentication comes from the environment (GH_TOKEN or `gh auth login`). */
 export function runGh(args: string[], options: { input?: string } = {}): RunResult {
   return run("gh", args, options);
+}
+
+/** Run the GitHub CLI with stdout redirected to a file instead of buffered. */
+export function runGhToFile(
+  args: string[],
+  stdoutPath: string,
+  options: { input?: string } = {},
+): RunResult {
+  return runToFile("gh", args, stdoutPath, options);
 }
 
 /**

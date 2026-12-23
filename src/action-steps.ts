@@ -12,7 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runAttachReplies } from "./attach-replies.ts";
 import {
-  buildOverview, createReviewWithBody, postFallbackComment, submitReview,
+  buildOverview, postFallbackComment, publishBodyOnlyReview, submitReview,
 } from "./post-flow.ts";
 import { appendOutput, readJsonFile, run, runNodeScript } from "./shell.ts";
 
@@ -126,7 +126,7 @@ function publish(): number {
     if (!postFallbackComment(out, options.repo, options.pr, body)) return 1;
     return 0;
   }
-  if (!createReviewWithBody(options)) return 1;
+  if (!publishBodyOnlyReview(options)) return 1;
   return 0;
 }
 
