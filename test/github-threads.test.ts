@@ -25,7 +25,7 @@ test("parseThreadPage keeps a null current line and the original line", () => {
   assert.equal(parsed.actor, "github-actions");
 });
 
-test("pickChecklistComment selects the newest checklist state across comment forms", () => {
+test("pickChecklistComment uses IDs as creation-order fallback without timestamps", () => {
   const oldUnified = {
     id: 7,
     body: "<!-- fixbrief-ai-progress -->\nold overview\n<!-- fixbrief-ai-checklist --> old items",
@@ -51,7 +51,7 @@ test("pickChecklistComment selects the newest checklist state across comment for
   assert.equal(pickChecklistComment([]), null);
 });
 
-test("review-marker fallback overviews are unified and compete by recency", () => {
+test("review-marker fallback overviews are unified and use the same recency fallback", () => {
   const fallback = {
     id: 20,
     body: "<!-- fixbrief-ai-review -->\nfallback overview\n<!-- fixbrief-ai-checklist --> embedded items",
@@ -67,6 +67,40 @@ test("review-marker fallback overviews are unified and compete by recency", () =
   assert.deepEqual(pickChecklistComment([checklist, newerFallback]), newerFallback);
   assert.deepEqual(pickChecklistComment([newerFallback, checklist]), newerFallback, "array order does not override recency");
   assert.deepEqual(pickChecklistComment([fallback]), fallback);
+});
+
+test("pickChecklistComment compares update times across standalone and unified checklists", () => {
+  const standalone = { id: 1, body: "<!-- fixbrief-ai-checklist --> standalone agent update" };
+  const standaloneRow = {
+    ...standalone,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-03T00:00:00Z",
+  };
+  const fallback = {
+    id: 2,
+    body: "<!-- fixbrief-ai-review -->\n<!-- fixbrief-ai-checklist --> stale embedded copy",
+    created_at: "2026-01-02T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z",
+  };
+  const newerUnified = {
+    id: 3,
+    body: "<!-- fixbrief-ai-progress -->\n<!-- fixbrief-ai-checklist --> newest unified updates",
+  };
+  const newerUnifiedRow = {
+    ...newerUnified,
+    created_at: "2026-01-02T12:00:00Z",
+    updated_at: "2026-01-04T00:00:00Z",
+  };
+  assert.equal(isUnifiedChecklistComment(standalone.body), false);
+  assert.equal(isUnifiedChecklistComment(newerUnified.body), true);
+  assert.deepEqual(
+    pickChecklistComment([standaloneRow, fallback]),
+    standalone,
+    "a standalone edit made after the fallback was created remains authoritative",
+  );
+  assert.deepEqual(pickChecklistComment([fallback, standaloneRow]), standalone, "array order does not override update time");
+  assert.deepEqual(pickChecklistComment([standaloneRow, newerUnifiedRow]), newerUnified, "a newer unified update is not discarded");
+  assert.deepEqual(pickChecklistComment([newerUnifiedRow, standaloneRow]), newerUnified, "newer unified state wins in either array order");
 });
 
 test("pickPreviousReviewBody returns the latest marked review by the actor", () => {

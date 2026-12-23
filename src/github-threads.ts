@@ -126,24 +126,43 @@ export function isUnifiedChecklistComment(body: string): boolean {
   return body.includes(PROGRESS_MARKER) || body.includes(REVIEW_MARKER);
 }
 
+interface ChecklistCommentRow {
+  id?: number;
+  body?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+function checklistUpdateTime(comment: ChecklistCommentRow): number {
+  const updated = Date.parse(comment.updated_at ?? "");
+  const created = Date.parse(comment.created_at ?? "");
+  if (Number.isFinite(updated)) return updated;
+  return Number.isFinite(created) ? created : 0;
+}
+
 /**
- * Pick the newest comment that carries a checklist across both unified overview and
- * checklist-only forms. Recency determines which state is read; the unified check is
- * used later to decide whether that comment is migrated or PATCHed in place.
+ * Pick the most recently updated checklist across unified overview and checklist-only
+ * forms, so a later agent edit wins over a newer comment's stale embedded copy. Creation
+ * time is the fallback when update time is unavailable, and IDs break ties or provide
+ * creation-order fallback for older callers that do not supply timestamps. The unified
+ * check is used later to decide whether the selected comment is migrated or PATCHed.
  */
-export function pickChecklistComment(rows: Array<{ id?: number; body?: string }>): { id: number; body: string } | null {
-  let latest: { id: number; body: string } | null = null;
+export function pickChecklistComment(rows: ChecklistCommentRow[]): { id: number; body: string } | null {
+  let latest: { comment: { id: number; body: string }; time: number } | null = null;
   for (const comment of rows) {
     const body = comment.body ?? "";
     if (!comment.id || !body.includes(CHECKLIST_MARKER)) continue;
-    if (!latest || comment.id > latest.id) latest = { id: comment.id, body };
+    const time = checklistUpdateTime(comment);
+    if (!latest || time > latest.time || (time === latest.time && comment.id > latest.comment.id)) {
+      latest = { comment: { id: comment.id, body }, time };
+    }
   }
-  return latest;
+  return latest?.comment ?? null;
 }
 
 function fetchChecklist(repo: string, pr: number): { id: number; body: string } | null {
   const raw = gh(["api", "--paginate", `repos/${repo}/issues/${pr}/comments`]);
-  return pickChecklistComment(parseJsonArrays<{ id?: number; body?: string }>(raw));
+  return pickChecklistComment(parseJsonArrays<ChecklistCommentRow>(raw));
 }
 
 interface ReviewRow {
