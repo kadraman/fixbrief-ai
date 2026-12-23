@@ -127,22 +127,18 @@ export function isUnifiedChecklistComment(body: string): boolean {
 }
 
 /**
- * Pick the comment that carries the checklist. A checklist-only comment is the
- * post-migration editable surface and wins over a unified overview comment (legacy
- * progress or new review-marker fallback); the unified comment is used only when no
- * checklist-only comment exists. Within each class, the last comment wins, as before.
+ * Pick the newest comment that carries a checklist across both unified overview and
+ * checklist-only forms. Recency determines which state is read; the unified check is
+ * used later to decide whether that comment is migrated or PATCHed in place.
  */
 export function pickChecklistComment(rows: Array<{ id?: number; body?: string }>): { id: number; body: string } | null {
-  let checklistOnly: { id: number; body: string } | null = null;
-  let unified: { id: number; body: string } | null = null;
+  let latest: { id: number; body: string } | null = null;
   for (const comment of rows) {
     const body = comment.body ?? "";
     if (!comment.id || !body.includes(CHECKLIST_MARKER)) continue;
-    const row = { id: comment.id, body };
-    if (isUnifiedChecklistComment(body)) unified = row;
-    else checklistOnly = row;
+    if (!latest || comment.id > latest.id) latest = { id: comment.id, body };
   }
-  return checklistOnly ?? unified;
+  return latest;
 }
 
 function fetchChecklist(repo: string, pr: number): { id: number; body: string } | null {

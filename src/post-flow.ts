@@ -14,6 +14,8 @@ import { join } from "node:path";
 import { overview as runOverviewPlan } from "./post-plan.ts";
 import { readJsonFile, runGh, writeJsonFile } from "./shell.ts";
 
+export type GhRunner = typeof runGh;
+
 export interface FlowOptions {
   outDir: string;
   repo: string;
@@ -25,6 +27,8 @@ export interface FlowOptions {
   payloadPath: string;
   /** Embed the checklist section (editable fallback comment) instead of linking to the checklist comment. */
   embedChecklist?: boolean;
+  /** Optional GitHub CLI runner, injectable for portable tests; defaults to runGh. */
+  gh?: GhRunner;
 }
 
 /** The payload the overview is built from: the deduped one when present. */
@@ -90,18 +94,20 @@ export function buildOverview(options: FlowOptions & { withInline?: boolean }): 
  * Post or update the single fallback issue comment (create-review or submit failure).
  * Issue comments are editable, so the publish step can add the fix-brief link later.
  */
-export function postFallbackComment(outDir: string, repo: string, pr: string, body: string): boolean {
+export function postFallbackComment(
+  outDir: string, repo: string, pr: string, body: string, gh: GhRunner = runGh,
+): boolean {
   const idPath = join(outDir, "pr-comment-id");
   const existing = existsSync(idPath) ? readFileSync(idPath, "utf8").trim() : "";
   if (existing) {
-    const patched = runGh(["api", "--method", "PATCH", `repos/${repo}/issues/comments/${existing}`, "-f", `body=${body}`]);
+    const patched = gh(["api", "--method", "PATCH", `repos/${repo}/issues/comments/${existing}`, "-f", `body=${body}`]);
     if (patched.status === 0) {
       console.log(`Updated the review comment ${existing}.`);
       return true;
     }
     console.log(`::warning::Could not update review comment ${existing}; posting a new comment instead.`);
   }
-  const created = runGh([
+  const created = gh([
     "api", "--method", "POST", `repos/${repo}/issues/${pr}/comments`, "-f", `body=${body}`, "--jq", ".id",
   ]);
   if (created.status !== 0) return false;
@@ -121,8 +127,9 @@ export type SubmitStatus = "submitted" | "moved" | "error";
  */
 export function submitReview(options: FlowOptions): SubmitStatus {
   const { outDir, repo, pr, reviewId } = options;
+  const gh = options.gh ?? runGh;
   writeJsonFile(join(outDir, "review-submit.json"), { event: "COMMENT", body: readOverviewBody(outDir) });
-  const submitted = runGh([
+  const submitted = gh([
     "api", "--method", "POST", `repos/${repo}/pulls/${pr}/reviews/${reviewId}/events`,
     "--input", join(outDir, "review-submit.json"),
   ]);
@@ -139,8 +146,8 @@ export function submitReview(options: FlowOptions): SubmitStatus {
   } catch {
     return "error";
   }
-  if (!postFallbackComment(outDir, repo, pr, readOverviewBody(outDir))) return "error";
-  runGh(["api", "--method", "DELETE", `repos/${repo}/pulls/${pr}/reviews/${reviewId}`]);
+  if (!postFallbackComment(outDir, repo, pr, readOverviewBody(outDir), gh)) return "error";
+  gh(["api", "--method", "DELETE", `repos/${repo}/pulls/${pr}/reviews/${reviewId}`]);
   return "moved";
 }
 
@@ -152,9 +159,10 @@ export function submitReview(options: FlowOptions): SubmitStatus {
  */
 export function createReviewWithBody(options: FlowOptions): string | null {
   const { outDir, repo, pr } = options;
+  const gh = options.gh ?? runGh;
   const requestPath = join(outDir, "review-create-body.json");
   writeJsonFile(requestPath, { event: "COMMENT", body: readOverviewBody(outDir) });
-  const created = runGh(["api", "--method", "POST", `repos/${repo}/pulls/${pr}/reviews`, "--input", requestPath]);
+  const created = gh(["api", "--method", "POST", `repos/${repo}/pulls/${pr}/reviews`, "--input", requestPath]);
   writeFileSync(join(outDir, "submit.out"), created.stdout);
   writeFileSync(join(outDir, "submit.err"), created.stderr);
   if (created.status !== 0) {
@@ -178,5 +186,5 @@ export function createReviewWithBody(options: FlowOptions): string | null {
  */
 export function publishBodyOnlyReview(options: FlowOptions): boolean {
   if (createReviewWithBody(options)) return true;
-  return postFallbackComment(options.outDir, options.repo, options.pr, readOverviewBody(options.outDir));
+  return postFallbackComment(options.outDir, options.repo, options.pr, readOverviewBody(options.outDir), options.gh);
 }
