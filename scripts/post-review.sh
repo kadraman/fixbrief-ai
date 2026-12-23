@@ -58,13 +58,17 @@ INCLUDE_CHECKLIST="$(node -e 'const fs=require("fs"); const plan=JSON.parse(fs.r
 save_review_comments() {
   local id="$1"
   if [ -z "$id" ]; then return; fi
-  if RAW="$(gh api --paginate --slurp "repos/$REPO/pulls/$PR_NUMBER/reviews/$id/comments")"; then
-    printf '%s' "$RAW" | node --input-type=module -e '
+  # No --slurp (gh < 2.48.0 lacks it): --jq runs per page on every gh version,
+  # so each comment arrives as one compact JSON object per line.
+  if RAW="$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/reviews/$id/comments" --jq '.[]')"; then
+    printf '%s\n' "$RAW" | node --input-type=module -e '
       import { readFileSync, writeFileSync } from "node:fs";
-      const raw = readFileSync(0, "utf8").trim();
-      let pages = [];
-      try { pages = JSON.parse(raw || "[]"); } catch { pages = []; }
-      const rows = Array.isArray(pages) ? pages.flat() : [];
+      const rows = [];
+      for (const line of readFileSync(0, "utf8").split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try { rows.push(JSON.parse(trimmed)); } catch { /* skip unparseable line */ }
+      }
       writeFileSync(process.argv[1], JSON.stringify(rows.map((comment) => ({
         id: comment.id, body: comment.body || "", path: comment.path, line: comment.line ?? null,
       })), null, 2));

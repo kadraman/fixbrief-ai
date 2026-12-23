@@ -88,6 +88,9 @@ function replyBodyPlaceholder(target: FixBriefTarget): string {
  * Reply on a review thread once.
  * GitHub has no GET for the replies route, so this lists the pull request's review
  * comments and checks the unique report marker locally. A failed lookup does not post.
+ * The listing uses plain --paginate without --slurp (gh < 2.48.0 has no --slurp);
+ * the marker appears verbatim in the raw output of every gh version, so the grep
+ * works whether pages are concatenated (old gh) or merged into one array (new gh).
  */
 export function threadReplyCommand(
   repo: string, pr: string, commentId: number, body: string, fingerprint: string,
@@ -95,7 +98,7 @@ export function threadReplyCommand(
   const marker = reportMarker(fingerprint);
   return [
     `MARKER=${shellSingleQuote(marker)}`,
-    `if ! REPLIES="$(gh api --paginate --slurp "repos/${repo}/pulls/${pr}/comments")"; then`,
+    `if ! REPLIES="$(gh api --paginate "repos/${repo}/pulls/${pr}/comments")"; then`,
     `  echo "could not read replies for review comment ${commentId}; not posting"`,
     `  exit 1`,
     "fi",

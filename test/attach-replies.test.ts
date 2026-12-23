@@ -42,8 +42,10 @@ test("matchCommentIds accepts legacy reviewbrief markers", () => {
 test("reportBackItem replies once on a thread and does not invent a pull request comment", () => {
   const withId = reportBackItem(targets.targets[0], 1001, "owner/name", "42");
   assert.match(withId.command, /pulls\/42\/comments/);
-  assert.match(withId.command, /--paginate --slurp/);
-  assert.doesNotMatch(withId.command, /--slurp[^`\n]*--jq|--jq[^`\n]*--slurp/);
+  // Plain --paginate only: gh < 2.48.0 has no --slurp, and the marker grep works
+  // on the raw paginated output of every gh version.
+  assert.match(withId.command, /gh api --paginate "repos\/owner\/name\/pulls\/42\/comments"/);
+  assert.doesNotMatch(withId.command, /--slurp/);
   assert.match(withId.command, /grep -F -q "\$MARKER"/);
   assert.match(withId.command, /could not read replies for review comment 1001; not posting/);
   assert.match(withId.command, /\/comments\/1001\/replies/);
