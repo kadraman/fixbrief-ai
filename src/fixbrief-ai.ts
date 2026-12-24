@@ -16,6 +16,10 @@ import { clusterRuns, scoreFinding } from "./confidence.ts";
 import { contextOptionsFromEnv, createContextBuilder, type ContextBuilder } from "./context.ts";
 import { isDropped, mergeRefute, refuteContextForFinding, refuteEnabled, refuteFindings } from "./refute.ts";
 import { ProgressReporter } from "./progress.ts";
+import {
+  UsageCollector, formatUsageFooter, normalizeUsage, recordUsage,
+  type TokenUsage, type UsageCallContext, type UsageKind, type UsageStatus,
+} from "./usage.ts";
 
 /** Release version shared by the CLI, provider user-agent, and findings artifacts. */
 const VERSION = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
@@ -122,7 +126,8 @@ function includeTemperature(model: string, temperature: string): boolean {
 }
 
 async function chat(provider: string, model: string, key: string, baseUrl: string,
-  temperature: string, maxOut: number, retryDelay: number, system: string, user: string): Promise<string> {
+  temperature: string, maxOut: number, retryDelay: number, system: string, user: string,
+  call?: UsageCallContext): Promise<string> {
   const anthropic = provider === "anthropic";
   const url = anthropic ? `${baseUrl.replace(/\/$/, "")}/v1/messages`
     : `${baseUrl.replace(/\/$/, "")}/chat/completions`;
@@ -150,13 +155,31 @@ async function chat(provider: string, model: string, key: string, baseUrl: strin
   }
   const timeoutMs = Math.max(1_000, envInt("LLM_REQUEST_TIMEOUT_MS", 600_000));
   let last = "unknown error";
+  let httpAttempt = 0;
   for (let attempt = 0; attempt < 5; attempt++) {
+    httpAttempt++;
+    let recorded = false;
+    let httpStatus: number | null = null;
+    let outcome: UsageStatus = "request-error";
+    let responseUsage: TokenUsage | null = null;
+    const record = (tokenUsage: TokenUsage | null, status: UsageStatus = outcome): void => {
+      if (recorded) return;
+      recorded = true;
+      recordUsage(call, { provider, model, attempt: httpAttempt, status, httpStatus, usage: tokenUsage });
+    };
     try {
       const response = await fetch(url, {
         method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
       });
+      httpStatus = response.status;
       if (!response.ok) {
-        const detail = (await response.text()).slice(0, 300);
+        outcome = "http-error";
+        const rawDetail = await response.text();
+        const detail = rawDetail.slice(0, 300);
+        let data: any = null;
+        try { data = JSON.parse(rawDetail); } catch { /* error bodies are not necessarily JSON */ }
+        responseUsage = normalizeUsage(provider, data?.usage);
+        record(responseUsage, outcome);
         last = `HTTP ${response.status}: ${detail}`;
         if (response.status === 400 && "temperature" in body && /temperature/i.test(detail)) {
           delete body.temperature; // retry this call at once, without using up an attempt
@@ -176,14 +199,19 @@ async function chat(provider: string, model: string, key: string, baseUrl: strin
         }
         if (!RETRY_CODES.has(response.status)) throw new Error(last);
       } else {
+        outcome = "invalid-response";
         const data = await response.json() as any;
+        responseUsage = normalizeUsage(provider, data?.usage);
         const result = anthropic
           ? (data.content ?? []).filter((part: any) => part.type === "text").map((part: any) => part.text).join("")
           : data.choices?.[0]?.message?.content ?? "";
         if (typeof result !== "string" || !result.trim()) throw new Error("model returned an empty response");
+        outcome = "ok";
+        record(responseUsage, outcome);
         return result;
       }
     } catch (error) {
+      record(responseUsage, outcome);
       if (error instanceof Error && /HTTP \d+:/.test(error.message)
           && !RETRY_CODES.has(Number(error.message.match(/^HTTP (\d+)/)?.[1]))) throw error;
       last = error instanceof Error ? error.message : String(error);
@@ -307,8 +335,13 @@ const MAX_BISECT_DEPTH = 2;
 
 async function reviewOneBatch(
   config: LlmConfig, ctx: Context, batch: Piece[], index: number, total: number, depth: number,
+  usage: UsageCollector, run: number,
 ): Promise<Outcome[]> {
   const files = batch.map((p) => p.label);
+  const batchId = `${index}/${total}:${files.join(",")}`;
+  const callContext = (kind: UsageKind, suffix: string): UsageCallContext => ({
+    collector: usage, id: `${run}:${batchId}:depth${depth}:${suffix}`, kind, run, batch: batchId, depth,
+  });
   const id = depth === 0 ? `${index}/${total}` : `${index}/${total} (retry depth ${depth})`;
   console.log(`Batch ${id}: sending ${batch.length} diff piece(s) to ${config.model}...`);
   const fail = async (reason: string): Promise<Outcome[]> => {
@@ -318,7 +351,7 @@ async function reviewOneBatch(
       const nested: Outcome[] = [];
       for (let i = 0; i < parts.length; i++) {
         // Keep the original part index in the prompt so mocks/logs stay stable; label distinguishes splits.
-        nested.push(...await reviewOneBatch(config, ctx, parts[i], index, total, depth + 1));
+        nested.push(...await reviewOneBatch(config, ctx, parts[i], index, total, depth + 1, usage, run));
       }
       return nested;
     }
@@ -332,11 +365,13 @@ async function reviewOneBatch(
   try {
     const system = reviewSystemPrompt(ctx.categories);
     const prompt = batchPrompt(ctx, index, total, batch);
-    let text = await chat(...config.args, system, prompt);
+    let text = await chat(...config.args, system, prompt,
+      callContext(run === 1 ? "review" : "consistency", "initial"));
     let parsed = parseResponse(text);
     if (!parsed.ok) {
       console.warn(`Batch ${id}: invalid JSON; retrying once.`);
-      text = await chat(...config.args, system, prompt + JSON_RETRY_SUFFIX);
+      text = await chat(...config.args, system, prompt + JSON_RETRY_SUFFIX,
+        callContext("retry", "json-retry"));
       parsed = parseResponse(text);
     }
     if (!parsed.ok) return fail("model did not return valid JSON");
@@ -348,6 +383,7 @@ async function reviewOneBatch(
       const repairText = await chat(
         ...config.args, system,
         `${prompt}\n\nModel reply to repair:\n${text.slice(0, 4000)}${repairFindingsPrompt(parsed.rejected)}`,
+        callContext("repair", "repair"),
       );
       const repaired = parseResponse(repairText);
       if (repaired.ok && repaired.findings.length) {
@@ -367,7 +403,7 @@ async function reviewOneBatch(
 
 async function reviewBatches(
   config: LlmConfig, ctx: Context, batches: Piece[][], workers: number,
-  onBatchComplete?: () => void,
+  usage: UsageCollector, run: number, onBatchComplete?: () => void,
 ): Promise<Outcome[]> {
   const slots: Outcome[][] = new Array(batches.length);
   let next = 0;
@@ -376,7 +412,7 @@ async function reviewBatches(
       const position = next++;
       if (position >= batches.length) return;
       slots[position] = await reviewOneBatch(
-        config, ctx, batches[position], position + 1, batches.length, 0,
+        config, ctx, batches[position], position + 1, batches.length, 0, usage, run,
       );
       onBatchComplete?.();
     }
@@ -385,10 +421,12 @@ async function reviewBatches(
   return slots.flat(); // batch order, not completion order: footers and clustering stay deterministic
 }
 type LlmConfig = { provider: string; model: string; args: [string, string, string, string, string, number, number] };
-async function makeFixBrief(config: LlmConfig, ctx: Context, final: string): Promise<string | null> {
+async function makeFixBrief(config: LlmConfig, ctx: Context, final: string, usage: UsageCollector): Promise<string | null> {
   try {
     console.log("Generating the AI-readable fix brief...");
-    const findings = await chat(...config.args, FIX_SYSTEM, `PR title: ${ctx.title}\n\nReview:\n\n${final}`);
+    const findings = await chat(...config.args, FIX_SYSTEM, `PR title: ${ctx.title}\n\nReview:\n\n${final}`, {
+      collector: usage, id: "fix-brief", kind: "fix-brief", run: null, batch: null, depth: null,
+    });
     if (findings.includes("NO_ACTIONABLE_FINDINGS")) return null;
     const label = `${ctx.repo}${ctx.pr ? ` PR #${ctx.pr}` : ""}`.trim();
     const header = [
@@ -506,6 +544,7 @@ function readArgs(argv: string[]) {
 }
 
 async function main(): Promise<number> {
+  const usage = new UsageCollector();
   const { values: args, flags } = readArgs(process.argv.slice(2));
   const batchChars = Number(args.batchChars || env("BATCH_CHARS", "100000"));
   const pieceChars = Number(args.pieceChars || env("PIECE_CHARS", String(DEFAULT_PIECE_CHARS)));
@@ -535,7 +574,8 @@ async function main(): Promise<number> {
     writeFileSync(reviewPath, `## FixBrief AI\n\n${note}\n`);
     writeFileSync(join(args.outDir, "review-payload.json"), JSON.stringify(githubReviewPayload([]), null, 2));
     writeFileSync(join(args.outDir, "findings.json"), JSON.stringify({
-      schemaVersion: 1, engineVersion: VERSION, repo: ctx.repo, pr: ctx.pr, findings: [], failedBatches: [], dropped: 0,
+      schemaVersion: 1, engineVersion: VERSION, repo: ctx.repo, pr: ctx.pr, status: "empty",
+      findings: [], failedBatches: [], dropped: 0, usage: usage.snapshot(),
       anchoredToPrDiff: Boolean(args.anchorDiff), contextStats: ctx.reference?.stats ?? [],
     }, null, 2));
     console.log(note); return 0;
@@ -588,7 +628,8 @@ async function main(): Promise<number> {
   const runOutcomes: Outcome[][] = [];
   for (let run = 0; run < runCount; run++) {
     const runConfig = run === 0 ? config : withTemperature(config, consistencyTemperature);
-    runOutcomes.push(await reviewBatches(runConfig, ctx, batches, workers, () => progress.batchComplete(run + 1)));
+    runOutcomes.push(await reviewBatches(runConfig, ctx, batches, workers, usage, run + 1,
+      () => progress.batchComplete(run + 1)));
   }
   await progress.flush();
   progress.update("Review batches complete. Analysing findings and preparing the final review.");
@@ -596,7 +637,14 @@ async function main(): Promise<number> {
   const outcomes = runOutcomes[0];
   const failed = outcomes.filter((o) => !o.ok);
   if (failed.length === outcomes.length) {
+    const failedBatches = failed.flatMap((o) => o.files);
     writeFileSync(reviewPath, `## FixBrief AI\n\n${outcomes.map((item) => item.text).join("\n\n")}\n`);
+    writeFileSync(join(args.outDir, "findings.json"), JSON.stringify({
+      schemaVersion: 1, engineVersion: VERSION, repo: ctx.repo, pr: ctx.pr, provider, model, runs: runCount,
+      status: "failed", findings: [], failedBatches, dropped: 0,
+      anchoredToPrDiff: Boolean(args.anchorDiff), contextStats: ctx.reference?.stats ?? [],
+      usage: usage.snapshot(), error: "Every review batch failed; no findings were produced.",
+    }, null, 2));
     console.error(`Every batch failed; nothing to report:\n${outcomes.map((item) => item.text).join("\n")}`);
     return 1;
   }
@@ -643,7 +691,9 @@ async function main(): Promise<number> {
       console.log(`Disproof pass: checking ${candidates.length} finding(s) with ${refuteConfig.model}...`);
       const result = await refuteFindings(
         candidates,
-        (system, user) => chat(...refuteConfig.args, system, user),
+        (system, user) => chat(...refuteConfig.args, system, user, {
+          collector: usage, id: "refute", kind: "refute", run: null, batch: null, depth: null,
+        }),
         (finding) => refuteContextForFinding(finding, contextOptionsFromEnv(env, process.cwd())),
       );
       if (result.status === "error") console.warn(`Disproof pass failed (${result.error}); keeping findings.`);
@@ -713,18 +763,6 @@ async function main(): Promise<number> {
     ...droppedAnchor.fileLevel.map((s) => ({ ...s, anchored: false, inline: false })),
     ...droppedAnchor.unanchored.map((s) => ({ ...s, anchored: false, inline: false })),
   ].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.title.localeCompare(b.title));
-  writeFileSync(join(args.outDir, "findings.json"), JSON.stringify({
-    schemaVersion: 1, engineVersion: VERSION, repo: ctx.repo, pr: ctx.pr, provider, model, runs: runCount,
-    temperature: env("LLM_TEMPERATURE", "0"), minimumConfidence, agreementScoring: agreementOn,
-    requireMultiRun, categories: categoriesLabel(categories), categoryDropped,
-    reviewScope: reviewScope || null, refute: refuteMeta,
-    failedBatches: failed.flatMap((o) => o.files), dropped, anchoredToPrDiff: Boolean(args.anchorDiff),
-    contextStats: ctx.reference?.stats ?? [], findings: records,
-  }, null, 2));
-  // Append the same footer to the gated PR payload so create-review shows scope/failures.
-  payload.body = `${payload.body.trimEnd()}\n\n---\n${footer.join("\n\n")}\n`;
-  writeFileSync(join(args.outDir, "review-payload.json"), JSON.stringify(payload, null, 2));
-  let output = `## FixBrief AI\n\n${final}\n\n---\n${footer.join("\n\n")}`;
   const targetsPath = join(args.outDir, "fix-brief-targets.json");
   if (existsSync(targetsPath)) rmSync(targetsPath);
   if (env("FIX_BRIEF", "true").toLowerCase() === "true" && !flags.has("--no-fix-brief")) {
@@ -736,7 +774,7 @@ async function main(): Promise<number> {
       : "NO_ACTIONABLE_FINDINGS";
     const brief = forBrief === "NO_ACTIONABLE_FINDINGS"
       ? null
-      : await makeFixBrief(config, ctx, forBrief);
+      : await makeFixBrief(config, ctx, forBrief, usage);
     if (brief) {
       writeFileSync(briefPath, brief);
       writeFileSync(targetsPath, JSON.stringify(
@@ -744,6 +782,20 @@ async function main(): Promise<number> {
       ));
     }
   }
+  const usageSummary = usage.snapshot();
+  footer.push(formatUsageFooter(usageSummary));
+  writeFileSync(join(args.outDir, "findings.json"), JSON.stringify({
+    schemaVersion: 1, engineVersion: VERSION, repo: ctx.repo, pr: ctx.pr, provider, model, runs: runCount,
+    status: "ok", temperature: env("LLM_TEMPERATURE", "0"), minimumConfidence, agreementScoring: agreementOn,
+    requireMultiRun, categories: categoriesLabel(categories), categoryDropped,
+    reviewScope: reviewScope || null, refute: refuteMeta,
+    failedBatches: failed.flatMap((o) => o.files), dropped, anchoredToPrDiff: Boolean(args.anchorDiff),
+    contextStats: ctx.reference?.stats ?? [], findings: records, usage: usageSummary,
+  }, null, 2));
+  // Append the same footer to the gated PR payload so create-review shows scope/failures and token usage.
+  payload.body = `${payload.body.trimEnd()}\n\n---\n${footer.join("\n\n")}\n`;
+  writeFileSync(join(args.outDir, "review-payload.json"), JSON.stringify(payload, null, 2));
+  let output = `## FixBrief AI\n\n${final}\n\n---\n${footer.join("\n\n")}`;
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${output}\n`);
   if (output.length > 60000) output = `${output.slice(0, 58000).replace(/\n[^\n]*$/, "")}\n\n_Review continues in the workflow run's job summary (too long for a comment)._`;
   writeFileSync(reviewPath, `${output}\n`);

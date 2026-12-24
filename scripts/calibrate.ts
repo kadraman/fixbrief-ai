@@ -59,7 +59,14 @@ type FindingRecord = {
   anchored?: boolean; inline?: boolean;
   refute?: { keep?: boolean; reason?: string };
 };
-type FindingsFile = { schemaVersion?: number; model?: string; minimumConfidence?: number; findings: FindingRecord[]; failedBatches?: string[] };
+type FindingsFile = {
+  schemaVersion?: number; model?: string; minimumConfidence?: number; status?: string;
+  findings: FindingRecord[]; failedBatches?: string[];
+};
+/** Failed runs are artifacts too, but must not be cached or analysed as successful reviews. */
+export function isFailedArtifact(file: { status?: string } | null | undefined): boolean {
+  return file?.status === "failed";
+}
 type Label = "tp" | "fp" | "unsure" | "";
 type Row = {
   key: string; pr: number; prUrl: string; file: string; line: number; severity: string; category: string;
@@ -234,17 +241,23 @@ function collect(opts: Options): void {
     }
     for (let run = 1; run <= runs; run++) {
       const runDir = join(dir, `run-${run}`);
-      if (existsSync(join(runDir, "findings.json")) && !opts.force) { console.log(`#${pr.number} run ${run}: cached`); continue; }
+      const findingsPath = join(runDir, "findings.json");
+      const cached = readJson<FindingsFile>(findingsPath);
+      if (existsSync(findingsPath) && !opts.force && !isFailedArtifact(cached)) {
+        console.log(`#${pr.number} run ${run}: cached`); continue;
+      }
       mkdirSync(runDir, { recursive: true });
       console.log(`#${pr.number} run ${run}/${runs}: reviewing...`);
       const result = spawnSync(process.execPath, [...process.execArgv, engine, "--diff", diffPath, "--out-dir", runDir,
         "--title", pr.title, "--body", pr.body ?? "", "--pr", String(pr.number), "--repo", repo,
         "--head", pr.headRefName, "--base", pr.baseRefName, "--no-fix-brief"],
       { encoding: "utf8", env: process.env, maxBuffer: 64 * 1024 * 1024 });
-      if (result.status !== 0 || !existsSync(join(runDir, "findings.json"))) {
+      const artifactFailed = isFailedArtifact(readJson<FindingsFile>(findingsPath));
+      if (result.status !== 0 || !existsSync(findingsPath) || artifactFailed) {
         failed++;
         writeFileSync(join(runDir, "error.txt"), `${result.stderr ?? ""}\n${result.stdout ?? ""}`.slice(-4000));
-        console.log(`  failed (exit ${result.status}); see ${join(runDir, "error.txt")}`);
+        const reason = result.status !== 0 ? `exit ${result.status}` : artifactFailed ? "failed artifact" : "missing findings.json";
+        console.log(`  failed (${reason}); see ${join(runDir, "error.txt")}`);
       } else done++;
     }
   }
@@ -282,12 +295,12 @@ function refuteCell(s: FindingRecord): string {
   return reason ? `drop: ${reason}` : "drop";
 }
 
-function loadRows(out: string, rescoreOn = false): Row[] {
+export function loadRows(out: string, rescoreOn = false): Row[] {
   const rows: Row[] = [];
   for (const number of prDirs(out)) {
     const dir = join(out, "prs", String(number));
     const file = readJson<FindingsFile>(join(dir, "run-1", "findings.json"));
-    if (!file) continue;
+    if (!file || isFailedArtifact(file)) continue;
     const pr = readJson<PrInfo>(join(dir, "pr.json"));
     const comments = readJson<HumanComment[]>(join(dir, "human-comments.json")) ?? [];
     for (const s of file.findings) {
@@ -374,12 +387,13 @@ const bucket = (c: number) => c >= 1 ? "0.9-1.0" : `${(Math.floor(c * 10) / 10).
 const same = (a: { file: string; category: string; line: number }, b: { file: string; category: string; line: number }) =>
   a.file === b.file && a.category === b.category && Math.abs(a.line - b.line) <= 3;
 
-function stability(out: string): string | null {
+export function stability(out: string): string | null {
   let pairs = 0, matched = 0, union = 0, diffSum = 0, diffCount = 0, prCount = 0;
   for (const number of prDirs(out)) {
     const dir = join(out, "prs", String(number));
     const runs = readdirSync(dir).filter((n) => /^run-\d+$/.test(n)).sort()
-      .map((n) => readJson<FindingsFile>(join(dir, n, "findings.json"))).filter((f): f is FindingsFile => !!f);
+      .map((n) => readJson<FindingsFile>(join(dir, n, "findings.json")))
+      .filter((f): f is FindingsFile => !!f && !isFailedArtifact(f));
     if (runs.length < 2) continue;
     prCount++;
     for (let i = 0; i < runs.length; i++) for (let j = i + 1; j < runs.length; j++) {

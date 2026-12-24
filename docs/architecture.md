@@ -18,6 +18,14 @@ Outside Actions, the local driver `scripts/review-pr.ts` imports the same module
 
 Runtime: Node.js 22.6+ with `--experimental-strip-types`; there is no build or lint step. Run the suite with `npm test`.
 
+## Token usage and artifact status
+
+- `src/usage.ts` normalizes OpenAI and Anthropic token fields and builds deterministic `totals`, `byKind`, and `calls` summaries. Anthropic cache creation/read tokens are included in input and derived totals, with exact uncached/cache components preserved in `inputBreakdown`. `src/fixbrief-ai.ts` records every HTTP attempt, including error responses and invalid responses; retries share a logical call ID and increase `attempt`.
+- Review, consistency, JSON retry, repair, refute, and fix-brief calls are included. Normal artifacts are snapshotted only after fix-brief generation. `formatUsageFooter()` adds the same compact, approximate display to the shared review footer; rounding never changes the exact artifact values.
+- Missing provider usage or Anthropic input components stay null rather than becoming zero. Partial data is counted and marks `complete: false`. Call metadata excludes prompts, diffs, credentials, reference context, and finding bodies; there is no outbound telemetry or pricing calculation.
+- `findings.json` has `status: "ok" | "empty" | "failed"` plus `usage`. Empty diffs record zero calls. Total failure preserves the error review and exit code 1 while writing empty findings, `failedBatches`, a static error description, and usage.
+- `scripts/calibrate.ts` does not treat failed artifacts as cached successes, counts them as failed even when the engine exit status is zero, and excludes them from labeling rows and stability calculations.
+
 ## Repository layout
 
 ```
@@ -28,6 +36,7 @@ src/                       TypeScript library, engine, and posting orchestration
   confidence.ts            evidence checks and confidence scoring
   context.ts               per-batch reference context (overview, guidance, usages, callee bodies)
   refute.ts                disproof pass over findings that would otherwise be published
+  usage.ts                 metadata-only token normalization and deterministic usage summaries
   difflines.ts             diff line maps and inline comment anchoring
   attach-replies.ts        attach per-finding PR reply commands to fix-brief.md
   post-plan.ts             assemble posting plans and cumulative overview sections

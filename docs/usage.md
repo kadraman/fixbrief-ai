@@ -110,6 +110,12 @@ Engine-only environment variables (optional, for local runs or advanced tuning):
 
 Outputs: `review-path`, `fix-brief-path`, `fix-brief-url`.
 
+## Token usage and run status
+
+Normal review output ends with a compact `_LLM usage: ..._` footer. Large totals are approximate and marked with `~`, for example `_LLM usage: ~4.6k tokens (4.0k input / 0.6k output) across 16 calls._`; smaller values stay exact. The same line flows through `review.md`, `review-payload.json`, the workflow job summary, and the posting surfaces that consume them. Every HTTP attempt is counted, including review and consistency calls, JSON retries, malformed-finding repair, disproof, fix-brief generation, and failed requests. This is token accounting only; FixBrief AI does not calculate prices or dollar estimates.
+
+`findings.json` retains the exact integer totals and records `status` (`ok`, `empty`, or `failed`) plus a `usage` object with `totals`, per-kind `byKind` totals, and individual `calls`. For Anthropic, `inputBreakdown` preserves uncached, cache-creation, and cache-read input tokens; all reported components are included in input and derived total usage. A null token value or component means unknown, not zero. Missing or incomplete provider data sets `complete: false` and adds a partial-data note to the footer. HTTP retries share a logical call ID and have increasing `attempt` numbers. `ok` can still list `failedBatches` after a partial failure; `empty` means there were no reviewable changes; `failed` means every batch failed, so findings are empty, failed batch labels and usage are preserved, and the engine exits 1.
+
 ## Legacy progress opt-in
 
 The supplied Action and local driver do not set `FIXBRIEF_PROGRESS_COMMENT_ID` or `FIXBRIEF_PROGRESS_COMMENT_FILE` by default. With the required repo/PR/token context, direct-engine, local-driver, and custom-workflow runs honor those variables when present in the environment or a local `.env`: set the ID variable, or point the FILE variable at an existing file containing that ID, to update a progress issue comment through `src/progress.ts`. The `fixbrief-ai-progress` marker remains recognized when reading older PRs.

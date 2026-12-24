@@ -71,3 +71,10 @@ Significant design and behavior decisions for FixBrief AI, ordered by the releas
 - **Context:** The Action and local runs must not drift apart behaviorally.
 - **Decision:** The composite Action's steps and `scripts/review-pr.ts` import the same `src/` modules; a behavioral change applies to every surface that shares it, updated in the same change (policy in AGENTS.md).
 - **Consequences:** One implementation of posting, dedupe, and rendering; [posting-surfaces.md](posting-surfaces.md) enumerates the surfaces; warning output differs by surface (`::warning::` annotations in the Action, plain `warning:` lines locally) by design.
+
+## 11. Metadata-only token accounting and explicit run status
+
+- **Introduced:** Unreleased (#21).
+- **Context:** Token visibility helps users understand review cost, but pricing varies by provider and missing usage must not look like zero. Calibration also needs to distinguish a failed artifact from a successful empty review, including when a wrapper returns exit status zero.
+- **Decision:** Record normalized input/output/total tokens for every HTTP attempt across review, consistency, retry, repair, refute, and fix-brief calls. Keep tokens only — no pricing table or dollar estimate. Preserve missing values as null, mark partial totals incomplete, and use deterministic call IDs and ordering. Keep exact integers and Anthropic uncached/cache input breakdowns in artifacts; round only the human footer and mark it approximate. Add `ok`/`empty`/`failed` artifact statuses; failed artifacts are rerun rather than cached and excluded from calibration rows and stability.
+- **Consequences:** Normal footer and artifact totals include fix-brief generation, while empty and total-failure paths still record usage. Users get a compact footer without losing exact accounting or cache categories needed by later pricing work. Total failure keeps its error review and exit code 1. Usage metadata excludes prompts, diffs, credentials, reference context, and finding bodies, and adds no outbound telemetry.
