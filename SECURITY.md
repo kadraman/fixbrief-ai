@@ -6,7 +6,7 @@ Report security vulnerabilities privately, not in public issues: use GitHub priv
 
 ## Supported versions
 
-The latest release on the `v1` line (currently v1.2.0) receives security fixes. Pin the action in your workflow to a release tag or commit SHA.
+The latest release on the `v1` line (currently v1.3.0) receives security fixes. Pin the action in your workflow to a release tag or commit SHA.
 
 ## Security model
 

@@ -1,8 +1,10 @@
 # Changelog
 
-Notable changes to FixBrief AI, formatted after [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are tagged in git (`v1.0.0` – `v1.2.0`, plus a floating `v1` tag); dates are the tagged commit dates.
+Notable changes to FixBrief AI, formatted after [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are tagged in git (`v1.0.0` – `v1.3.0`, plus a floating `v1` tag); dates are the tagged commit dates.
 
 ## [Unreleased]
+
+## [v1.3.0] - 2026-12-24
 
 ### Added
 
@@ -19,6 +21,7 @@ Notable changes to FixBrief AI, formatted after [Keep a Changelog](https://keepa
 - Engine version metadata now comes from `package.json`, keeping `--version`, the LLM `user-agent`, and `findings.json` aligned with the release (#20).
 - Anthropic cache creation/read tokens are included in input and derived totals, with exact uncached/cache breakdowns preserved and missing components marked partial (#21).
 - Calibration no longer caches failed findings artifacts as successful runs and excludes them from labeling and stability calculations, even when the engine exit status is zero (#21).
+- Self-review pricing defaults now warn and continue without cost estimates when the automatic file is missing or invalid; the added `setup-node` step is pinned to an immutable commit (#31).
 
 ### Documentation
 
