@@ -473,7 +473,7 @@ test("e2e: anthropic provider uses the Messages API shape and parses content blo
         { type: "text", text: json.slice(0, half) },
         { type: "tool_use", id: "t1", name: "ignored", input: {} },
         { type: "text", text: json.slice(half) },
-      ], usage: { input_tokens: 11, output_tokens: 7, total_tokens: 18 } };
+      ], usage: { input_tokens: 11, output_tokens: 7, cache_creation_input_tokens: 5, cache_read_input_tokens: 3 } };
     }, async (baseUrl, seen) => {
       const { code, stdout, stderr } = await runReview(baseUrl, dir, diffPath, {
         LLM_PROVIDER: "anthropic", LLM_MAX_OUTPUT_TOKENS: "4096", LLM_TEMPERATURE: "0.2",
@@ -497,12 +497,17 @@ test("e2e: anthropic provider uses the Messages API shape and parses content blo
       const file = readFindings(dir);
       assert.deepEqual(file.findings.map((s: any) => s.title), ["anthropic finding"]);
       assert.equal(file.usage.calls[0].provider, "anthropic");
-      assert.deepEqual(file.usage.calls[0].usage, { inputTokens: 11, outputTokens: 7, totalTokens: 18 });
+      assert.deepEqual(file.usage.calls[0].usage, {
+        inputTokens: 19, outputTokens: 7, totalTokens: 26,
+        inputBreakdown: { uncachedInputTokens: 11, cacheCreationInputTokens: 5, cacheReadInputTokens: 3 },
+      });
       assert.deepEqual(file.usage.totals, {
         calls: 1, reportedCalls: 1, missingUsageCalls: 0, partialUsageCalls: 0,
-        inputTokens: 11, outputTokens: 7, totalTokens: 18, complete: true,
+        inputTokens: 19, outputTokens: 7, totalTokens: 26,
+        inputBreakdown: { uncachedInputTokens: 11, cacheCreationInputTokens: 5, cacheReadInputTokens: 3 },
+        complete: true,
       });
-      assert.match(readFileSync(join(dir, "review.md"), "utf8"), /11 input, 7 output, 18 total tokens across 1 call/);
+      assert.match(readFileSync(join(dir, "review.md"), "utf8"), /26 tokens \(19 input \/ 7 output\) across 1 call/);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -519,7 +524,7 @@ test("e2e: missing provider usage stays unknown and marks totals partial", async
       inputTokens: null, outputTokens: null, totalTokens: null, complete: false,
     });
     assert.equal(file.usage.calls[0].usage, null);
-    const footer = "_LLM usage: unknown input, unknown output, unknown total tokens across 1 call (partial data: 1 missing, 0 incomplete)._";
+    const footer = "_LLM usage: unknown tokens (unknown input / unknown output) across 1 call (partial data: 1 missing, 0 incomplete)._";
     assert.ok(readFileSync(join(out, "review.md"), "utf8").includes(footer));
     assert.ok(JSON.parse(readFileSync(join(out, "review-payload.json"), "utf8")).body.includes(footer));
   });
@@ -561,7 +566,7 @@ test("e2e: usage covers every call kind and reaches all review surfaces", async 
   const bad = { ...finding({ title: "broken" }), category: "bug" };
   const fixed = finding({ id: "S2", title: "broken", category: "quality" });
   const replyUsage = (call: number) => ({
-    prompt_tokens: call * 10, completion_tokens: call, total_tokens: call * 11,
+    prompt_tokens: call * 1000, completion_tokens: call * 100, total_tokens: call * 1100,
   });
   try {
     await withMock((call) => {
@@ -585,7 +590,7 @@ test("e2e: usage covers every call kind and reaches all review surfaces", async 
       assert.equal(file.refute.status, "ok");
       assert.deepEqual(file.usage.totals, {
         calls: 6, reportedCalls: 6, missingUsageCalls: 0, partialUsageCalls: 0,
-        inputTokens: 210, outputTokens: 21, totalTokens: 231, complete: true,
+        inputTokens: 21000, outputTokens: 2100, totalTokens: 23100, complete: true,
       });
       const kinds = ["consistency", "fix-brief", "refute", "repair", "retry", "review"];
       assert.deepEqual(Object.keys(file.usage.byKind).sort(), kinds);
@@ -598,7 +603,7 @@ test("e2e: usage covers every call kind and reaches all review surfaces", async 
       assert.equal(file.usage.calls.find((call: any) => call.kind === "consistency").run, 2);
       assert.equal(file.usage.calls.find((call: any) => call.kind === "fix-brief").run, null);
 
-      const footer = "_LLM usage: 210 input, 21 output, 231 total tokens across 6 calls._";
+      const footer = "_LLM usage: ~23.1k tokens (21.0k input / 2.1k output) across 6 calls._";
       const review = readFileSync(join(dir, "review.md"), "utf8");
       const payload = JSON.parse(readFileSync(join(dir, "review-payload.json"), "utf8"));
       const jobSummary = readFileSync(summaryPath, "utf8");

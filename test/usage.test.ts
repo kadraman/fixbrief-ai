@@ -7,11 +7,11 @@ import {
 
 function add(
   collector: UsageCollector, id: string, kind: UsageKind, attempt: number,
-  usage: TokenUsage | null, status: UsageStatus = "ok",
+  usage: TokenUsage | null, status: UsageStatus = "ok", provider = "openai",
 ): void {
   collector.record(
     { collector, id, kind, run: 1, batch: "1/1:a.py", depth: 0 },
-    { provider: "openai", model: "mock-model", attempt, status, httpStatus: status === "ok" ? 200 : 500, usage },
+    { provider, model: "mock-model", attempt, status, httpStatus: status === "ok" ? 200 : 500, usage },
   );
 }
 
@@ -21,12 +21,47 @@ test("normalizeUsage handles OpenAI, Anthropic, derived totals, and malformed da
   });
   assert.deepEqual(normalizeUsage("anthropic", { input_tokens: 8, output_tokens: 3 }), {
     inputTokens: 8, outputTokens: 3, totalTokens: 11,
+    inputBreakdown: { uncachedInputTokens: 8, cacheCreationInputTokens: null, cacheReadInputTokens: null },
   });
   assert.deepEqual(normalizeUsage("openai", { prompt_tokens: 2 }), {
     inputTokens: 2, outputTokens: null, totalTokens: null,
   });
   assert.equal(normalizeUsage("openai", { prompt_tokens: "10", completion_tokens: null }), null);
   assert.equal(normalizeUsage("openai", null), null);
+});
+
+test("normalizeUsage includes Anthropic cache tokens and preserves their exact breakdown", () => {
+  const usage = normalizeUsage("anthropic", {
+    input_tokens: 10, output_tokens: 4, cache_creation_input_tokens: 20, cache_read_input_tokens: 30,
+  });
+  assert.deepEqual(usage, {
+    inputTokens: 60, outputTokens: 4, totalTokens: 64,
+    inputBreakdown: { uncachedInputTokens: 10, cacheCreationInputTokens: 20, cacheReadInputTokens: 30 },
+  });
+
+  const collector = new UsageCollector();
+  add(collector, "cached", "review", 1, usage, "ok", "anthropic");
+  const summary = collector.snapshot();
+  assert.equal(summary.totals.inputTokens, 60);
+  assert.equal(summary.totals.totalTokens, 64);
+  assert.deepEqual(summary.totals.inputBreakdown, {
+    uncachedInputTokens: 10, cacheCreationInputTokens: 20, cacheReadInputTokens: 30,
+  });
+  assert.equal(summary.totals.partialUsageCalls, 0);
+  assert.equal(summary.totals.complete, true);
+});
+
+test("summarizeUsage marks missing Anthropic cache components as partial", () => {
+  const collector = new UsageCollector();
+  const usage = normalizeUsage("anthropic", { input_tokens: 8, output_tokens: 3 });
+  add(collector, "partial", "review", 1, usage, "ok", "anthropic");
+  const summary = collector.snapshot();
+  assert.equal(summary.totals.partialUsageCalls, 1);
+  assert.equal(summary.totals.complete, false);
+  assert.deepEqual(summary.totals.inputBreakdown, {
+    uncachedInputTokens: 8, cacheCreationInputTokens: null, cacheReadInputTokens: null,
+  });
+  assert.match(formatUsageFooter(summary), /partial data: 0 missing, 1 incomplete/);
 });
 
 test("summarizeUsage sorts calls and preserves unknown and partial totals", () => {
@@ -45,7 +80,7 @@ test("summarizeUsage sorts calls and preserves unknown and partial totals", () =
   assert.equal(summary.totals.outputTokens, 2);
   assert.equal(summary.totals.totalTokens, 7);
   assert.equal(summary.totals.complete, false);
-  assert.match(formatUsageFooter(summary), /6 input, 2 output, 7 total tokens across 3 calls/);
+  assert.match(formatUsageFooter(summary), /7 tokens \(6 input \/ 2 output\) across 3 calls/);
   assert.match(formatUsageFooter(summary), /partial data: 1 missing, 1 incomplete/);
 });
 
@@ -58,6 +93,24 @@ test("summarizeUsage is independent of record insertion order", () => {
   add(second, "a", "review", 1, { inputTokens: 1, outputTokens: 2, totalTokens: 3 });
   assert.deepEqual(first.snapshot(), second.snapshot());
   assert.deepEqual(summarizeUsage(first.snapshot().calls), first.snapshot());
+});
+
+test("formatUsageFooter keeps small values exact and approximates large summaries", () => {
+  const large = new UsageCollector();
+  add(large, "large", "review", 1, { inputTokens: 4000, outputTokens: 600, totalTokens: 4600 });
+  assert.equal(large.snapshot().totals.totalTokens, 4600);
+  assert.equal(formatUsageFooter(large.snapshot()),
+    "_LLM usage: ~4.6k tokens (4.0k input / 0.6k output) across 1 call._");
+
+  const skewed = new UsageCollector();
+  add(skewed, "skewed", "review", 1, { inputTokens: 1000, outputTokens: 21, totalTokens: 1021 });
+  assert.equal(formatUsageFooter(skewed.snapshot()),
+    "_LLM usage: ~1.0k tokens (1.0k input / 21 output) across 1 call._");
+
+  const small = new UsageCollector();
+  add(small, "small", "review", 1, { inputTokens: 40, outputTokens: 6, totalTokens: 46 });
+  assert.equal(formatUsageFooter(small.snapshot()),
+    "_LLM usage: 46 tokens (40 input / 6 output) across 1 call._");
 });
 
 test("formatUsageFooter describes a zero-call run without inventing tokens", () => {

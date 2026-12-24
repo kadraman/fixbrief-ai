@@ -4,10 +4,19 @@ export const USAGE_KINDS = ["review", "consistency", "retry", "repair", "refute"
 export type UsageKind = (typeof USAGE_KINDS)[number];
 export type UsageStatus = "ok" | "http-error" | "request-error" | "invalid-response";
 
+export interface InputUsageBreakdown {
+  uncachedInputTokens: number | null;
+  cacheCreationInputTokens: number | null;
+  cacheReadInputTokens: number | null;
+}
+
 export interface TokenUsage {
+  /** Total input volume, including any reported cache components. */
   inputTokens: number | null;
   outputTokens: number | null;
   totalTokens: number | null;
+  /** Exact provider input components; null components remain unknown. */
+  inputBreakdown?: InputUsageBreakdown;
 }
 
 export interface UsageCallMetadata {
@@ -56,7 +65,9 @@ export interface UsageTotals {
   inputTokens: number | null;
   outputTokens: number | null;
   totalTokens: number | null;
-  /** True only when every call has complete input, output, and total usage. */
+  /** Aggregated exact input components when a provider reports them. */
+  inputBreakdown?: InputUsageBreakdown;
+  /** True only when every call has complete usage, including provider input components. */
   complete: boolean;
 }
 
@@ -80,23 +91,47 @@ function tokenNumber(record: Record<string, unknown>, keys: string[]): number | 
   return null;
 }
 
+function sumKnown(values: (number | null)[]): number | null {
+  let sum = 0, found = false;
+  for (const value of values) {
+    if (value === null) continue;
+    sum += value;
+    found = true;
+  }
+  return found ? sum : null;
+}
+
 /** Normalize the two supported provider protocols without inventing usage for malformed responses. */
 export function normalizeUsage(provider: string, value: unknown): TokenUsage | null {
   const record = objectValue(value);
   if (!record) return null;
   const anthropic = provider.toLowerCase() === "anthropic";
-  const inputTokens = tokenNumber(record, anthropic
+  const baseInputTokens = tokenNumber(record, anthropic
     ? ["input_tokens", "prompt_tokens", "inputTokens"]
     : ["prompt_tokens", "input_tokens", "inputTokens"]);
   const outputTokens = tokenNumber(record, anthropic
     ? ["output_tokens", "completion_tokens", "outputTokens"]
     : ["completion_tokens", "output_tokens", "outputTokens"]);
+  const cacheCreationInputTokens = anthropic
+    ? tokenNumber(record, ["cache_creation_input_tokens", "cacheCreationInputTokens"])
+    : null;
+  const cacheReadInputTokens = anthropic
+    ? tokenNumber(record, ["cache_read_input_tokens", "cacheReadInputTokens"])
+    : null;
+  const inputTokens = anthropic
+    ? sumKnown([baseInputTokens, cacheCreationInputTokens, cacheReadInputTokens])
+    : baseInputTokens;
   const reportedTotal = tokenNumber(record, ["total_tokens", "totalTokens"]);
   const totalTokens = reportedTotal ?? (inputTokens !== null && outputTokens !== null
     ? inputTokens + outputTokens
     : null);
   if (inputTokens === null && outputTokens === null && totalTokens === null) return null;
-  return { inputTokens, outputTokens, totalTokens };
+  return {
+    inputTokens, outputTokens, totalTokens,
+    ...(anthropic ? { inputBreakdown: {
+      uncachedInputTokens: baseInputTokens, cacheCreationInputTokens, cacheReadInputTokens,
+    } } : {}),
+  };
 }
 
 function emptyTotals(): UsageTotals {
@@ -104,6 +139,10 @@ function emptyTotals(): UsageTotals {
     calls: 0, reportedCalls: 0, missingUsageCalls: 0, partialUsageCalls: 0,
     inputTokens: null, outputTokens: null, totalTokens: null, complete: true,
   };
+}
+
+function emptyInputBreakdown(): InputUsageBreakdown {
+  return { uncachedInputTokens: null, cacheCreationInputTokens: null, cacheReadInputTokens: null };
 }
 
 function addNullable(current: number | null, value: number | null): number | null {
@@ -117,8 +156,20 @@ function addCall(totals: UsageTotals, call: UsageCall): void {
     totals.missingUsageCalls++;
   } else {
     totals.reportedCalls++;
-    if (call.usage.inputTokens === null || call.usage.outputTokens === null || call.usage.totalTokens === null) {
+    const breakdown = call.usage.inputBreakdown;
+    const incompleteBreakdown = call.provider.toLowerCase() === "anthropic" && (
+      !breakdown || breakdown.uncachedInputTokens === null
+      || breakdown.cacheCreationInputTokens === null || breakdown.cacheReadInputTokens === null
+    );
+    if (call.usage.inputTokens === null || call.usage.outputTokens === null || call.usage.totalTokens === null
+        || incompleteBreakdown) {
       totals.partialUsageCalls++;
+    }
+    if (breakdown) {
+      const target = totals.inputBreakdown ?? (totals.inputBreakdown = emptyInputBreakdown());
+      target.uncachedInputTokens = addNullable(target.uncachedInputTokens, breakdown.uncachedInputTokens);
+      target.cacheCreationInputTokens = addNullable(target.cacheCreationInputTokens, breakdown.cacheCreationInputTokens);
+      target.cacheReadInputTokens = addNullable(target.cacheReadInputTokens, breakdown.cacheReadInputTokens);
     }
   }
   totals.inputTokens = addNullable(totals.inputTokens, call.usage?.inputTokens ?? null);
@@ -141,8 +192,15 @@ function compareCalls(a: UsageCall, b: UsageCall): number {
     || JSON.stringify(a).localeCompare(JSON.stringify(b));
 }
 
+function copyTokenUsage(usage: TokenUsage): TokenUsage {
+  return {
+    ...usage,
+    ...(usage.inputBreakdown ? { inputBreakdown: { ...usage.inputBreakdown } } : {}),
+  };
+}
+
 function copyCall(call: UsageCall): UsageCall {
-  return { ...call, usage: call.usage ? { ...call.usage } : null };
+  return { ...call, usage: call.usage ? copyTokenUsage(call.usage) : null };
 }
 
 /** Build a deterministic summary; input order and worker completion order do not matter. */
@@ -176,7 +234,7 @@ export class UsageCollector {
       attempt: result.attempt,
       status: result.status,
       httpStatus: result.httpStatus ?? null,
-      usage: result.usage ? { ...result.usage } : null,
+      usage: result.usage ? copyTokenUsage(result.usage) : null,
     });
   }
 
@@ -191,8 +249,15 @@ export function recordUsage(call: UsageCallContext | undefined, result: UsageRes
   try { call.collector.record(call, result); } catch { /* non-fatal telemetry */ }
 }
 
+function compactTokens(value: number | null): string {
+  if (value === null) return "unknown";
+  if (value < 50) return String(value);
+  return `${(value / 1000).toFixed(1)}k`;
+}
+
 function displayTokens(value: number | null): string {
-  return value === null ? "unknown" : String(value);
+  if (value === null) return "unknown";
+  return value >= 1000 ? `~${compactTokens(value)}` : String(value);
 }
 
 /** One compact line shared by review.md, the review payload, and the job summary. */
@@ -201,6 +266,10 @@ export function formatUsageFooter(summary: UsageSummary): string {
   if (totals.calls === 0) return "_LLM usage: no API calls._";
   const partial = totals.complete ? ""
     : ` (partial data: ${totals.missingUsageCalls} missing, ${totals.partialUsageCalls} incomplete)`;
-  return `_LLM usage: ${displayTokens(totals.inputTokens)} input, ${displayTokens(totals.outputTokens)} output, `
-    + `${displayTokens(totals.totalTokens)} total tokens across ${totals.calls} call${totals.calls === 1 ? "" : "s"}${partial}._`;
+  const compact = totals.totalTokens !== null && totals.totalTokens >= 1000;
+  const total = compact ? `~${compactTokens(totals.totalTokens)}` : displayTokens(totals.totalTokens);
+  const input = compact ? compactTokens(totals.inputTokens) : displayTokens(totals.inputTokens);
+  const output = compact ? compactTokens(totals.outputTokens) : displayTokens(totals.outputTokens);
+  return `_LLM usage: ${total} tokens (${input} input / ${output} output) `
+    + `across ${totals.calls} call${totals.calls === 1 ? "" : "s"}${partial}._`;
 }
