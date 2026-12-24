@@ -9,6 +9,7 @@ Notable changes to FixBrief AI, formatted after [Keep a Changelog](https://keepa
 - README split into a Marketplace storefront (CI and license badges, simplified value-prop bullets) plus a `docs/` tree: user guide (`docs/usage.md`), architecture and repository layout (`docs/architecture.md`), and a documentation index (`docs/README.md`).
 - Posting-flow and protocol-marker implementation details moved out of `AGENTS.md` into `docs/posting-surfaces.md` and `docs/protocol-markers.md`; `AGENTS.md` now holds policy and pointers (scope note, repository docs section).
 - Added `CONTRIBUTING.md`, `SECURITY.md`, `docs/decisions.md`, and this changelog; the issue-template troubleshooting link now points to `docs/usage.md#troubleshooting`.
+- `CONTRIBUTING.md` gains a "Development process and releasing" section: branching conventions, `main` as the release baseline, and a manual release checklist (changelog, `VERSION` stamp, annotated tag, floating `v1` tag, GitHub release).
 
 ## [v1.2.0] - 2026-12-23
 

@@ -5,7 +5,7 @@
 | Users — evaluating | [../README.md](../README.md) | value proposition, quickstart, inputs summary |
 | Users — configuring and troubleshooting | [usage.md](usage.md) | local driver, every input, provider examples, categories, fix brief, large diffs, posting behavior, security notes, troubleshooting |
 | Contributors — policy | [../AGENTS.md](../AGENTS.md) | repository policy for agents and contributors |
-| Contributors — workflow | [../CONTRIBUTING.md](../CONTRIBUTING.md) | development setup, tests, pull request process |
+| Contributors — workflow | [../CONTRIBUTING.md](../CONTRIBUTING.md) | development setup, tests, pull request process, branching and releasing |
 | Contributors — implementation | [architecture.md](architecture.md) | pipeline and repository layout |
 | Contributors — decisions | [decisions.md](decisions.md) | why key design and behavior choices were made |
 | Contributors — implementation | [posting-surfaces.md](posting-surfaces.md) | posting flow: surfaces, warnings, ordering, review immutability |
