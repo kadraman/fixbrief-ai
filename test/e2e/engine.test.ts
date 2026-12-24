@@ -113,6 +113,37 @@ async function withMock(handler: (call: number, body: RequestBody) => Reply, run
   finally { await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve())); }
 }
 
+type CapturedRequest = {
+  method?: string;
+  url?: string;
+  headers: IncomingMessage["headers"];
+  body: RequestBody & { model?: string; system?: string };
+};
+
+/** Mock for the Anthropic Messages API: baseUrl has no /v1 suffix, the engine appends /v1/messages itself. */
+async function withAnthropicMock(reply: (call: number) => unknown, run: (baseUrl: string, seen: CapturedRequest[]) => Promise<void>): Promise<void> {
+  const seen: CapturedRequest[] = [];
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      seen.push({
+        method: req.method,
+        url: req.url,
+        headers: req.headers,
+        body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as CapturedRequest["body"],
+      });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(reply(seen.length)));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("expected TCP address");
+  try { await run(`http://127.0.0.1:${address.port}`, seen); }
+  finally { await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve())); }
+}
+
 function runReview(baseUrl: string, outDir: string, diffPath: string, extraEnv: Record<string, string> = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ["--experimental-strip-types", SCRIPT, "--diff", diffPath, "--out-dir", outDir, "--no-fix-brief"], {
@@ -373,4 +404,46 @@ test("e2e: malformed findings trigger one repair pass and recover corrected item
     assert.equal(file.dropped, 0);
     assert.deepEqual(file.findings.map((s: any) => s.title).sort(), ["broken", "kept"]);
   });
+});
+
+test("e2e: anthropic provider uses the Messages API shape and parses content blocks", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fixbrief-ai-e2e-"));
+  const diffPath = join(dir, "pr.diff");
+  writeFileSync(diffPath, DIFF);
+  try {
+    await withAnthropicMock(() => {
+      // Split the findings JSON across two text blocks with a non-text block between
+      // them: the engine must filter to text parts and join them back together.
+      const json = findingsJson(finding({ title: "anthropic finding" }));
+      const half = Math.floor(json.length / 2);
+      return { content: [
+        { type: "text", text: json.slice(0, half) },
+        { type: "tool_use", id: "t1", name: "ignored", input: {} },
+        { type: "text", text: json.slice(half) },
+      ] };
+    }, async (baseUrl, seen) => {
+      const { code, stdout, stderr } = await runReview(baseUrl, dir, diffPath, {
+        LLM_PROVIDER: "anthropic", LLM_MAX_OUTPUT_TOKENS: "4096", LLM_TEMPERATURE: "0.2",
+      });
+      assert.equal(code, 0, `stdout:\n${stdout}\nstderr:\n${stderr}`);
+      assert.equal(seen.length, 1);
+      const req = seen[0];
+      assert.equal(req.method, "POST");
+      assert.equal(req.url, "/v1/messages");
+      assert.equal(req.headers["content-type"], "application/json");
+      assert.equal(req.headers["x-api-key"], "test-key");
+      assert.equal(req.headers["anthropic-version"], "2023-06-01");
+      assert.equal(req.headers["authorization"], undefined);
+      assert.equal(req.body.model, "mock-model");
+      assert.equal(req.body.max_tokens, 4096);
+      assert.equal(req.body.max_completion_tokens, undefined);
+      assert.equal(req.body.temperature, 0.2);
+      assert.ok(typeof req.body.system === "string" && req.body.system.length > 0);
+      assert.deepEqual(req.body.messages?.map((m) => m.role), ["user"]);
+      assert.match(req.body.messages?.[0]?.content ?? "", /os\.system\(cmd\)/);
+      assert.deepEqual(readFindings(dir).findings.map((s: any) => s.title), ["anthropic finding"]);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

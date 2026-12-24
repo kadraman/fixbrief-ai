@@ -1,0 +1,73 @@
+# Decisions
+
+Significant design and behavior decisions for FixBrief AI, ordered by the release that introduced them. Each entry records Context → Decision → Consequences: this log explains *why*, while current behavior is documented in [usage.md](usage.md) for users and in [architecture.md](architecture.md), [posting-surfaces.md](posting-surfaces.md), and [protocol-markers.md](protocol-markers.md) for contributors. Versions and dates are derived from git history; decisions present in the first tagged release are marked "by v1.0.0".
+
+## 1. Consistency runs and confidence gating
+
+- **Introduced:** by v1.0.0 (2026-11-04); confidence calibration dates to 2026-10-25.
+- **Context:** A single LLM pass emits both false positives and false negatives; posting everything erodes trust, and gating everything helps no one.
+- **Decision:** Review in independent passes (`consistency-runs`, default 2), cluster findings across runs, and let agreement adjust confidence (±0.10). Critical/high findings must clear `minimum-confidence` (default 0.85) and still publish as one-offs; medium findings use a separate floor (≥ 0.75) for review threads and the fix brief; low/info findings stay in the job summary.
+- **Consequences:** Fewer low-confidence posts at the cost of extra API calls; cost is tunable via `consistency-runs`, `workers`, and `max-batches`.
+
+## 2. Reference context from the reviewed repository
+
+- **Introduced:** by v1.0.0 (present in the 2026-11-01 TypeScript restructure; likely older).
+- **Context:** Reviewing a diff in isolation misses project conventions and how changed symbols are used elsewhere.
+- **Decision:** Each batch receives a bounded reference block built from the *reviewed* repository's checkout: a PR file overview, the first project-guidance file found (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `CONTRIBUTING.md`), other usages of changed symbols (`git grep`), and callee bodies (brace-bounded reads). The action's own documentation is never injected. Caps: `context-chars`, `CONTEXT_DOC_CHARS`, `context-definitions`, `definition-lines`.
+- **Consequences:** Reviews can respect project conventions without an embedding index; this repository's own AGENTS.md reaches the review LLM only when fixbrief-ai reviews its own PRs (see the AGENTS.md scope note); reference line numbers are approximate and findings must still land on changed lines.
+
+## 3. Refute (disproof) pass before publishing
+
+- **Introduced:** v1.0.3 (2026-11-09).
+- **Context:** Batch-wise review still produced false positives that reached users.
+- **Decision:** Before anything is posted or written into the fix brief, one extra call (`refute`, default on) sees each candidate finding together with a window of the checked-out file and any callee body. A finding is dropped only on an explicit `keep: false` with a reason; a bad reply or request error keeps it. `refute-model` runs just this pass on a stronger model.
+- **Consequences:** Fewer false positives at the cost of one extra call per candidate; dropped findings remain in `findings.json` with their reason.
+
+## 4. String-matched protocol markers
+
+- **Introduced:** incrementally — checklist marker and `fixbrief-ai-fp:` fingerprint in v1.0.6 (2026-11-24), progress marker in v1.0.7 (2026-12-10), review marker in v1.2.0 (2026-12-23).
+- **Context:** Runs must find and reuse earlier comments and threads across runs without a database.
+- **Decision:** HTML comment markers (`fixbrief-ai-review`, `fixbrief-ai-checklist`, `fixbrief-ai-progress`) and fingerprints (`fixbrief-ai:`, `fixbrief-ai-fp:`, `fixbrief-ai-report:`) are matched by exact string to reuse comments and dedupe findings. Markers are never renamed or reformatted; any new marker must be unique and stable.
+- **Consequences:** Reuse and dedupe work across runs and surfaces; renaming a marker would orphan existing comments, so marker changes are additive only. Details: [protocol-markers.md](protocol-markers.md).
+
+## 5. Copilot-style overview in the review body
+
+- **Introduced:** final form in v1.2.0 (2026-12-23), evolving from the v1.1.0 single cumulative comment.
+- **Context:** v1.1.0 combined review status and findings into one cumulative PR comment, but a separate comment fragmented the Copilot-style walkthrough.
+- **Decision:** The overview — PR summary, cumulative open-findings list, resolved-since-last, run footer, and fix-brief link — lives in the submitted review's body with inline threads attached; no separate summary or progress comment is created by default. Failures fall back to one issue comment.
+- **Consequences:** Each non-quiet round submits one review carrying the whole picture; issue comments are reserved for the checklist and fallbacks. Interacts with decisions 6 and 7.
+
+## 6. Submitted reviews are append-only
+
+- **Introduced:** policy alongside the review-body overview (v1.2.0), rooted in a GitHub constraint: submitted reviews cannot be edited.
+- **Context:** Users rely on earlier review rounds remaining available as history.
+- **Decision:** Never PATCH a submitted review body; create a new review and treat the previous body as history. Quiet synchronize runs (nothing new) post nothing and leave the earlier review untouched.
+- **Consequences:** Full history stays on the PR; rendering- or ordering-only changes appear only in the next non-quiet review; failure paths POST or PATCH issue comments instead.
+
+## 7. Standalone checklist comment is canonical
+
+- **Introduced:** v1.2.0 (2026-12-23), building on v1.0.6 replyable threads and v1.1.0 checklist preservation.
+- **Context:** Findings that cannot be attached to a thread need an editable home, and embedded copies inside review or fallback bodies conflicted with each other and with user edits.
+- **Decision:** One standalone `fixbrief-ai-checklist` comment is canonical whenever one exists; embedded copies never outrank it, and direct edits to them are non-authoritative. With no standalone, the selected unified snapshot is the migration input. Authority ordering: standalones by latest `updated_at` (falling back to `created_at`), unified snapshots by `created_at` only, missing times rank oldest, highest comment ID breaks ties. The fix brief updates the checklist in place.
+- **Consequences:** User edits to the canonical checklist survive across runs and surfaces; fallback paths can still POST or PATCH embedded bodies — a known limitation documented in AGENTS.md and [protocol-markers.md](protocol-markers.md), not claimed fixed.
+
+## 8. Open findings ordered by severity, then comment ID
+
+- **Introduced:** v1.2.0 (2026-12-23).
+- **Context:** The cumulative open-findings list grows across runs and needs a stable, predictable order.
+- **Decision:** Sort critical → high → medium → low → info → unknown legacy, then ascending comment ID. Checklist-only and resolved sections are not reordered.
+- **Consequences:** The list is stable and comparable across rounds; an incremental push never shrinks the summary to the last push alone; ordering-only changes surface in the next non-quiet review (decision 6).
+
+## 9. No-build TypeScript runtime and a single local driver
+
+- **Introduced:** v1.2.0 (2026-12-23).
+- **Context:** Shell drivers (`review-pr.sh`, `review-pr.ps1`) and `gh api --slurp` / `jq` usage caused cross-platform and older-`gh` compatibility problems (v1.0.8).
+- **Decision:** Run TypeScript directly on Node.js 22.6+ via `--experimental-strip-types` — no build step, no third-party dependencies. One TypeScript local driver (`scripts/review-pr.ts`) covers macOS, Linux, and Windows; `action.yml` calls the TypeScript entry points. `scripts/compute-diffs.sh` remains the only shell script.
+- **Consequences:** Contributors and users need Node 22.6+; there is nothing to compile; platform-specific driver drift is eliminated; the Action still needs bash for the diff-computation step on runners.
+
+## 10. Shared modules across the Action and the local driver
+
+- **Introduced:** v1.2.0 (2026-12-23).
+- **Context:** The Action and local runs must not drift apart behaviorally.
+- **Decision:** The composite Action's steps and `scripts/review-pr.ts` import the same `src/` modules; a behavioral change applies to every surface that shares it, updated in the same change (policy in AGENTS.md).
+- **Consequences:** One implementation of posting, dedupe, and rendering; [posting-surfaces.md](posting-surfaces.md) enumerates the surfaces; warning output differs by surface (`::warning::` annotations in the Action, plain `warning:` lines locally) by design.
