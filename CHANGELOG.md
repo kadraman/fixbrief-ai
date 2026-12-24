@@ -4,9 +4,15 @@ Notable changes to FixBrief AI, formatted after [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Added
+
+- Metadata-only token accounting for every LLM HTTP attempt, including consistency, repair, disproof, and fix-brief calls, with deterministic per-kind artifacts and a shared review/job-summary footer (#21).
+- Explicit `ok`, `empty`, and `failed` run statuses in `findings.json`, with usage preserved on empty-diff and total-failure paths (#21).
+
 ### Fixed
 
 - Engine version metadata now comes from `package.json`, keeping `--version`, the LLM `user-agent`, and `findings.json` aligned with the release (#20).
+- Calibration no longer caches failed findings artifacts as successful runs and excludes them from labeling and stability calculations, even when the engine exit status is zero (#21).
 
 ### Documentation
 

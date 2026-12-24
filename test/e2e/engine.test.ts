@@ -34,7 +34,7 @@ const finding = (o: Record<string, unknown> = {}) => ({
 const findingsJson = (...findings: unknown[]) => JSON.stringify({ findings });
 
 type BatchMode = "partial-fail" | "all-prose";
-type Reply = { status: number; content?: string; message?: string };
+type Reply = { status: number; content?: string; message?: string; usage?: unknown };
 type RequestBody = {
   temperature?: number;
   max_tokens?: number;
@@ -47,8 +47,8 @@ function partNumber(body: string): number {
   return match ? Number(match[1]) : 0;
 }
 
-function openaiJson(content: string): string {
-  return JSON.stringify({ choices: [{ message: { content } }] });
+function openaiJson(content: string, usage?: unknown): string {
+  return JSON.stringify({ choices: [{ message: { content } }], ...(usage === undefined ? {} : { usage }) });
 }
 
 async function withBatchMock(mode: BatchMode, run: (baseUrl: string) => Promise<void>): Promise<void> {
@@ -65,7 +65,7 @@ async function withBatchMock(mode: BatchMode, run: (baseUrl: string) => Promise<
       const part = partNumber(user);
       if (mode === "all-prose") {
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(openaiJson("Looks fine overall."));
+        res.end(openaiJson("Looks fine overall.", { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 }));
         return;
       }
       if (part === 3) {
@@ -103,8 +103,11 @@ async function withMock(handler: (call: number, body: RequestBody) => Reply, run
       const reply = handler(seen.length, body);
       res.writeHead(reply.status, { "content-type": "application/json" });
       res.end(reply.status === 200
-        ? JSON.stringify({ choices: [{ message: { content: reply.content } }] })
-        : JSON.stringify({ error: { message: reply.message ?? "error" } }));
+        ? openaiJson(reply.content ?? "", reply.usage)
+        : JSON.stringify({
+          error: { message: reply.message ?? "error" },
+          ...(reply.usage === undefined ? {} : { usage: reply.usage }),
+        }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -147,10 +150,14 @@ async function withAnthropicMock(reply: (call: number) => unknown, run: (baseUrl
 
 function runReview(baseUrl: string, outDir: string, diffPath: string, extraEnv: Record<string, string> = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["--experimental-strip-types", SCRIPT, "--diff", diffPath, "--out-dir", outDir, "--no-fix-brief"], {
+    const fixBrief = extraEnv.FIX_BRIEF === "true";
+    const args = ["--experimental-strip-types", SCRIPT, "--diff", diffPath, "--out-dir", outDir];
+    if (!fixBrief) args.push("--no-fix-brief");
+    const child = spawn(process.execPath, args, {
       env: engineTestEnv({
         LLM_API_KEY: "test-key", LLM_MODEL: "mock-model", LLM_PROVIDER: "openai", LLM_BASE_URL: baseUrl,
-        LLM_RETRY_DELAY: "0", WORKERS: "1", FIX_BRIEF: "false", LLM_TEMPERATURE: "", CONSISTENCY_RUNS: "1", REFUTE: "false", ...extraEnv,
+        LLM_RETRY_DELAY: "0", WORKERS: "1", FIX_BRIEF: fixBrief ? "true" : "false",
+        LLM_TEMPERATURE: "", CONSISTENCY_RUNS: "1", REFUTE: "false", ...extraEnv,
       }),
       windowsHide: true,
     });
@@ -219,7 +226,7 @@ test("e2e: partial batch failures stay visible and exit 0", async () => {
   }
 });
 
-test("e2e: every batch invalid exits 1 without false empty finding", async () => {
+test("e2e: every batch invalid exits 1 and writes a failed usage artifact", async () => {
   const dir = mkdtempSync(join(tmpdir(), "fixbrief-ai-e2e-"));
   const diffPath = join(dir, "pr.diff");
   writeFileSync(diffPath, THREE_FILE_DIFF);
@@ -230,6 +237,19 @@ test("e2e: every batch invalid exits 1 without false empty finding", async () =>
       assert.equal(code, 1, `stdout:\n${stdout}\nstderr:\n${stderr}`);
       assert.doesNotMatch(review, /No actionable findings found\./);
       assert.match(review, /model did not return valid JSON/);
+      const file = readFindings(dir);
+      assert.equal(file.status, "failed");
+      assert.deepEqual(file.findings, []);
+      assert.deepEqual(file.failedBatches.map((label: string) => label.replace(/ \(part \d+\/\d+\)$/, "")),
+        ["one.py", "two.py", "three.py"]);
+      assert.match(file.error, /Every review batch failed/);
+      assert.deepEqual(file.usage.totals, {
+        calls: 6, reportedCalls: 6, missingUsageCalls: 0, partialUsageCalls: 0,
+        inputTokens: 12, outputTokens: 18, totalTokens: 30, complete: true,
+      });
+      assert.equal(file.usage.byKind.review.calls, 3);
+      assert.equal(file.usage.byKind.retry.calls, 3);
+      assert.ok(file.usage.calls.every((call: any) => call.attempt === 1 && call.status === "ok" && call.httpStatus === 200));
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -367,12 +387,19 @@ test("e2e: a failed extra run disables agreement scoring visibly", async () => {
   });
 });
 
-test("e2e: a diff with only skipped files still writes an empty findings.json", async () => {
-  await scenario(LOCKFILE_DIFF, () => ({ status: 500 }), {}, (r, out) => {
+test("e2e: a diff with only skipped files writes an empty usage artifact without API calls", async () => {
+  await scenario(LOCKFILE_DIFF, () => ({ status: 500 }), {}, (r, out, seen) => {
     assert.equal(r.code, 0, r.stderr);
+    assert.equal(seen.length, 0);
     const file = readFindings(out);
+    assert.equal(file.status, "empty");
     assert.deepEqual(file.findings, []);
     assert.equal(file.engineVersion, PACKAGE_VERSION);
+    assert.deepEqual(file.usage.totals, {
+      calls: 0, reportedCalls: 0, missingUsageCalls: 0, partialUsageCalls: 0,
+      inputTokens: null, outputTokens: null, totalTokens: null, complete: true,
+    });
+    assert.deepEqual(file.usage.calls, []);
   });
 });
 
@@ -446,7 +473,7 @@ test("e2e: anthropic provider uses the Messages API shape and parses content blo
         { type: "text", text: json.slice(0, half) },
         { type: "tool_use", id: "t1", name: "ignored", input: {} },
         { type: "text", text: json.slice(half) },
-      ] };
+      ], usage: { input_tokens: 11, output_tokens: 7, total_tokens: 18 } };
     }, async (baseUrl, seen) => {
       const { code, stdout, stderr } = await runReview(baseUrl, dir, diffPath, {
         LLM_PROVIDER: "anthropic", LLM_MAX_OUTPUT_TOKENS: "4096", LLM_TEMPERATURE: "0.2",
@@ -467,7 +494,122 @@ test("e2e: anthropic provider uses the Messages API shape and parses content blo
       assert.ok(typeof req.body.system === "string" && req.body.system.length > 0);
       assert.deepEqual(req.body.messages?.map((m) => m.role), ["user"]);
       assert.match(req.body.messages?.[0]?.content ?? "", /os\.system\(cmd\)/);
-      assert.deepEqual(readFindings(dir).findings.map((s: any) => s.title), ["anthropic finding"]);
+      const file = readFindings(dir);
+      assert.deepEqual(file.findings.map((s: any) => s.title), ["anthropic finding"]);
+      assert.equal(file.usage.calls[0].provider, "anthropic");
+      assert.deepEqual(file.usage.calls[0].usage, { inputTokens: 11, outputTokens: 7, totalTokens: 18 });
+      assert.deepEqual(file.usage.totals, {
+        calls: 1, reportedCalls: 1, missingUsageCalls: 0, partialUsageCalls: 0,
+        inputTokens: 11, outputTokens: 7, totalTokens: 18, complete: true,
+      });
+      assert.match(readFileSync(join(dir, "review.md"), "utf8"), /11 input, 7 output, 18 total tokens across 1 call/);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("e2e: missing provider usage stays unknown and marks totals partial", async () => {
+  await scenario(DIFF, () => ({ status: 200, content: findingsJson() }), {}, (r, out) => {
+    assert.equal(r.code, 0, r.stderr);
+    const file = readFindings(out);
+    assert.equal(file.status, "ok");
+    assert.deepEqual(file.usage.totals, {
+      calls: 1, reportedCalls: 0, missingUsageCalls: 1, partialUsageCalls: 0,
+      inputTokens: null, outputTokens: null, totalTokens: null, complete: false,
+    });
+    assert.equal(file.usage.calls[0].usage, null);
+    const footer = "_LLM usage: unknown input, unknown output, unknown total tokens across 1 call (partial data: 1 missing, 0 incomplete)._";
+    assert.ok(readFileSync(join(out, "review.md"), "utf8").includes(footer));
+    assert.ok(JSON.parse(readFileSync(join(out, "review-payload.json"), "utf8")).body.includes(footer));
+  });
+});
+
+test("e2e: retries record every HTTP attempt, error usage, and invalid responses", async () => {
+  await scenario(DIFF, (call) => {
+    if (call === 1) {
+      return { status: 500, message: "try again", usage: { prompt_tokens: 5, completion_tokens: 6, total_tokens: 11 } };
+    }
+    if (call === 2) {
+      return { status: 200, content: "", usage: { prompt_tokens: 7, completion_tokens: 8, total_tokens: 15 } };
+    }
+    return { status: 200, content: findingsJson(), usage: { prompt_tokens: 9, completion_tokens: 10, total_tokens: 19 } };
+  }, {}, (r, out) => {
+    assert.equal(r.code, 0, r.stderr);
+    const file = readFindings(out);
+    assert.equal(file.usage.calls.length, 3);
+    assert.equal(new Set(file.usage.calls.map((call: any) => call.id)).size, 1);
+    assert.deepEqual(file.usage.calls.map((call: any) => ({
+      attempt: call.attempt, status: call.status, httpStatus: call.httpStatus, usage: call.usage,
+    })), [
+      { attempt: 1, status: "http-error", httpStatus: 500, usage: { inputTokens: 5, outputTokens: 6, totalTokens: 11 } },
+      { attempt: 2, status: "invalid-response", httpStatus: 200, usage: { inputTokens: 7, outputTokens: 8, totalTokens: 15 } },
+      { attempt: 3, status: "ok", httpStatus: 200, usage: { inputTokens: 9, outputTokens: 10, totalTokens: 19 } },
+    ]);
+    assert.deepEqual(file.usage.totals, {
+      calls: 3, reportedCalls: 3, missingUsageCalls: 0, partialUsageCalls: 0,
+      inputTokens: 21, outputTokens: 24, totalTokens: 45, complete: true,
+    });
+  });
+});
+
+test("e2e: usage covers every call kind and reaches all review surfaces", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fixbrief-ai-e2e-"));
+  const diffPath = join(dir, "pr.diff");
+  const summaryPath = join(dir, "job-summary.md");
+  writeFileSync(diffPath, DIFF);
+  const bad = { ...finding({ title: "broken" }), category: "bug" };
+  const fixed = finding({ id: "S2", title: "broken", category: "quality" });
+  const replyUsage = (call: number) => ({
+    prompt_tokens: call * 10, completion_tokens: call, total_tokens: call * 11,
+  });
+  try {
+    await withMock((call) => {
+      const usage = replyUsage(call);
+      if (call === 1) return { status: 200, content: "not json", usage };
+      if (call === 2) return { status: 200, content: findingsJson(bad), usage };
+      if (call === 3 || call === 4) return { status: 200, content: findingsJson(fixed), usage };
+      if (call === 5) {
+        return { status: 200, content: JSON.stringify({ verdicts: [{ id: "RB1", keep: true, reason: "confirmed" }] }), usage };
+      }
+      return { status: 200, content: "### 1. [High] broken\n- **Problem:** real", usage };
+    }, async (baseUrl, seen) => {
+      const result = await runReview(baseUrl, dir, diffPath, {
+        CONSISTENCY_RUNS: "2", REFUTE: "true", FIX_BRIEF: "true", GITHUB_STEP_SUMMARY: summaryPath,
+      });
+      assert.equal(result.code, 0, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+      assert.equal(seen.length, 6);
+      const file = readFindings(dir);
+      assert.equal(file.status, "ok");
+      assert.deepEqual(file.findings.map((finding: any) => finding.title), ["broken"]);
+      assert.equal(file.refute.status, "ok");
+      assert.deepEqual(file.usage.totals, {
+        calls: 6, reportedCalls: 6, missingUsageCalls: 0, partialUsageCalls: 0,
+        inputTokens: 210, outputTokens: 21, totalTokens: 231, complete: true,
+      });
+      const kinds = ["consistency", "fix-brief", "refute", "repair", "retry", "review"];
+      assert.deepEqual(Object.keys(file.usage.byKind).sort(), kinds);
+      for (const kind of kinds) assert.equal(file.usage.byKind[kind].calls, 1, kind);
+      assert.equal(file.usage.calls.length, 6);
+      assert.equal(new Set(file.usage.calls.map((call: any) => call.id)).size, 6);
+      assert.ok(file.usage.calls.every((call: any) =>
+        call.attempt === 1 && call.status === "ok" && call.httpStatus === 200));
+      assert.equal(file.usage.calls.find((call: any) => call.kind === "review").run, 1);
+      assert.equal(file.usage.calls.find((call: any) => call.kind === "consistency").run, 2);
+      assert.equal(file.usage.calls.find((call: any) => call.kind === "fix-brief").run, null);
+
+      const footer = "_LLM usage: 210 input, 21 output, 231 total tokens across 6 calls._";
+      const review = readFileSync(join(dir, "review.md"), "utf8");
+      const payload = JSON.parse(readFileSync(join(dir, "review-payload.json"), "utf8"));
+      const jobSummary = readFileSync(summaryPath, "utf8");
+      for (const surface of [review, payload.body, jobSummary]) assert.ok(surface.includes(footer));
+      assert.match(readFileSync(join(dir, "fix-brief.md"), "utf8"), /### 1\. \[High\] broken/);
+
+      const metadata = JSON.stringify(file.usage);
+      assert.ok(!metadata.includes("os.system"));
+      assert.ok(!metadata.includes("test-key"));
+      assert.ok(!metadata.includes("PR title"));
+      assert.ok(!metadata.includes("broken"));
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
