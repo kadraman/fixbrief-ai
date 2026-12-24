@@ -23,6 +23,11 @@ Implementation details live in `docs/posting-surfaces.md`; read it before changi
 
 Implementation details live in `docs/protocol-markers.md`; read it before changing comment reuse, dedupe, progress reporting, or checklist selection. Never rename or reformat the existing markers; any new marker must be unique and stable.
 
+Review-critical summary, kept inline because the self-review LLM reads only this file (see the Scope note above), not the linked docs:
+
+- Markers matched by string: `<!-- fixbrief-ai-review -->` (review body), `<!-- fixbrief-ai-checklist -->` (standalone checklist comment), `<!-- fixbrief-ai-progress -->` (legacy progress comments), and the `fixbrief-ai:`, `fixbrief-ai-fp:`, `fixbrief-ai-report:` fingerprints (finding id, thread fingerprint, report-back reply).
+- Checklist authority: a standalone `fixbrief-ai-checklist` comment is canonical whenever one exists; embedded copies in review or fallback bodies never outrank it, and direct edits to them are non-authoritative.
+
 ## Known limitations
 
 - If pending-review submission and fallback publishing both fail, `scripts/review-pr.ts --post` can still print a success message and return 0; the Action publish path returns 1. Do not claim this local exit-status path is fixed.
