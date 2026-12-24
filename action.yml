@@ -13,6 +13,10 @@ inputs:
   model:
     description: Model name, exactly as your provider's API expects it (recommended gpt-6.1-terra). gpt-5-mini shuts down on 2026-12-11.
     required: true
+  pricing:
+    description: Optional pricing JSON (inline, @file, or a file path) for estimated LLM cost. Leave blank to disable cost estimates.
+    required: false
+    default: ""
   provider:
     description: "API protocol: 'openai' (any OpenAI-compatible API) or 'anthropic'."
     required: false
@@ -157,6 +161,7 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
         LLM_API_KEY: ${{ inputs.api-key }}
         LLM_MODEL: ${{ inputs.model }}
+        PRICING: ${{ inputs.pricing }}
         LLM_PROVIDER: ${{ inputs.provider }}
         LLM_BASE_URL: ${{ inputs.base-url }}
         LLM_TEMPERATURE: ${{ inputs.temperature }}

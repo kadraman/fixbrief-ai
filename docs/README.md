@@ -14,5 +14,6 @@
 | Project | [../CHANGELOG.md](../CHANGELOG.md) | notable changes by release |
 | Reference | [../action.yml](../action.yml) | canonical action input/output definitions |
 | Reference | [../examples/fixbrief-ai.yml](../examples/fixbrief-ai.yml) | copy-paste workflow |
+| Reference | [../examples/pricing.json](../examples/pricing.json) and [../examples/pricing.md](../examples/pricing.md) | dated example rates, official sources, and tier assumptions |
 
 User-facing behavior lives in [usage.md](usage.md); implementation details live in the contributor documents above and are linked from [../AGENTS.md](../AGENTS.md).
