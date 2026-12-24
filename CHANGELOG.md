@@ -4,6 +4,10 @@ Notable changes to FixBrief AI, formatted after [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Fixed
+
+- Engine version metadata now comes from `package.json`, keeping `--version`, the LLM `user-agent`, and `findings.json` aligned with the release (#20).
+
 ### Documentation
 
 - README split into a Marketplace storefront (CI and license badges, simplified value-prop bullets) plus a `docs/` tree: user guide (`docs/usage.md`), architecture and repository layout (`docs/architecture.md`), and a documentation index (`docs/README.md`).

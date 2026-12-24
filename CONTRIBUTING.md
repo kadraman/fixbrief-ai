@@ -47,7 +47,7 @@ Releases are manual (there is no release workflow). For each release:
 
 1. Land the change on `main` via a pull request with CI green.
 2. Update [CHANGELOG.md](CHANGELOG.md): move the `Unreleased` entries under the new version heading with the release date (Keep a Changelog format; dates are the tagged commit dates).
-3. Bump the engine version stamp `VERSION` in [src/fixbrief-ai.ts](src/fixbrief-ai.ts) — it feeds `--version`, the LLM `user-agent` header, and `findings.json`'s `engineVersion`. This step drifted across v1.1.0/v1.2.0; see #20.
+3. Bump `"version"` in [package.json](package.json) — the engine reads it for `--version`, the LLM `user-agent` header, and `findings.json`'s `engineVersion`. The old hardcoded stamp drifted across v1.1.0/v1.2.0; see #20.
 4. Update the "currently vX.Y.Z" mention in [SECURITY.md](SECURITY.md).
 5. Verify: `npm test` is green and `node --experimental-strip-types src/fixbrief-ai.ts --version` prints the new version.
 6. Create an annotated tag `vX.Y.Z` on the `main` commit and push it.

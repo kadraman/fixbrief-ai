@@ -17,7 +17,8 @@ import { contextOptionsFromEnv, createContextBuilder, type ContextBuilder } from
 import { isDropped, mergeRefute, refuteContextForFinding, refuteEnabled, refuteFindings } from "./refute.ts";
 import { ProgressReporter } from "./progress.ts";
 
-const VERSION = "1.0.0";
+/** Release version shared by the CLI, provider user-agent, and findings artifacts. */
+const VERSION = (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
 const DEFAULT_BASE: Record<string, string> = {
   openai: "https://api.openai.com/v1", anthropic: "https://api.anthropic.com",
 };

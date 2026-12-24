@@ -5,11 +5,12 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { engineTestEnv } from "./env.ts";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SCRIPT = join(REPO_ROOT, "src", "fixbrief-ai.ts");
+const PACKAGE_VERSION = (JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { version: string }).version;
 
 const THREE_FILE_DIFF = [
   "diff --git a/one.py b/one.py", "index 111..222 100644", "--- a/one.py", "+++ b/one.py",
@@ -174,6 +175,29 @@ async function scenario(diff: string, handler: Parameters<typeof withMock>[0], e
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 const readFindings = (dir: string) => JSON.parse(readFileSync(join(dir, "findings.json"), "utf8"));
+
+test("e2e: release version is used by the CLI, provider user-agent, and findings artifacts", async () => {
+  const cli = spawnSync(process.execPath, ["--experimental-strip-types", SCRIPT, "--version"], {
+    cwd: REPO_ROOT, encoding: "utf8",
+  });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(cli.stdout.trim(), PACKAGE_VERSION);
+
+  const dir = mkdtempSync(join(tmpdir(), "fixbrief-ai-e2e-"));
+  const diffPath = join(dir, "pr.diff");
+  writeFileSync(diffPath, DIFF);
+  try {
+    await withAnthropicMock(() => ({ content: [{ type: "text", text: findingsJson() }] }), async (baseUrl, seen) => {
+      const result = await runReview(baseUrl, dir, diffPath, { LLM_PROVIDER: "anthropic" });
+      assert.equal(result.code, 0, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].headers["user-agent"], `fixbrief-ai/${PACKAGE_VERSION}`);
+      assert.equal(readFindings(dir).engineVersion, PACKAGE_VERSION);
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("e2e: partial batch failures stay visible and exit 0", async () => {
   const dir = mkdtempSync(join(tmpdir(), "fixbrief-ai-e2e-"));
@@ -346,7 +370,9 @@ test("e2e: a failed extra run disables agreement scoring visibly", async () => {
 test("e2e: a diff with only skipped files still writes an empty findings.json", async () => {
   await scenario(LOCKFILE_DIFF, () => ({ status: 500 }), {}, (r, out) => {
     assert.equal(r.code, 0, r.stderr);
-    assert.deepEqual(readFindings(out).findings, []);
+    const file = readFindings(out);
+    assert.deepEqual(file.findings, []);
+    assert.equal(file.engineVersion, PACKAGE_VERSION);
   });
 });
 
