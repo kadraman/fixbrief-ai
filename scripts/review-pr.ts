@@ -15,6 +15,7 @@
  *   --provider NAME       openai | anthropic   (overrides LLM_PROVIDER)
  *   --model NAME          model name           (overrides LLM_MODEL)
  *   --base-url URL        API root             (overrides LLM_BASE_URL)
+ *   --pricing JSON|PATH   pricing JSON, @file, or file path (overrides PRICING)
  *   -h, --help            show this help
  *
  * Configuration comes from environment variables or a .env file next to this
@@ -52,6 +53,7 @@ Options:
   --provider NAME       openai | anthropic   (overrides LLM_PROVIDER)
   --model NAME          model name           (overrides LLM_MODEL)
   --base-url URL        API root             (overrides LLM_BASE_URL)
+  --pricing JSON|PATH   pricing JSON, @file, or file path (overrides PRICING)
   -h, --help            show this help
 
 Configuration comes from environment variables or a .env file next to this
@@ -99,6 +101,7 @@ export function parseArgs(argv: string[]): CliOptions {
       case "--provider": process.env.LLM_PROVIDER = value(); break;
       case "--model": process.env.LLM_MODEL = value(); break;
       case "--base-url": process.env.LLM_BASE_URL = value(); break;
+      case "--pricing": process.env.PRICING = value(); break;
       case "-h":
       case "--help":
         console.log(USAGE);
@@ -157,9 +160,9 @@ function main(): number {
   loadEnvFile(join(process.cwd(), ".env"));
   loadEnvFile(join(ROOT, ".env"));
 
-  if (!dryRun) {
-    if (!process.env.LLM_API_KEY) die("LLM_API_KEY is not set (put it in .env or export it)");
-    if (!process.env.LLM_MODEL) die("LLM_MODEL is not set (put it in .env, export it, or use --model)");
+  if (!dryRun && !process.env.LLM_API_KEY) die("LLM_API_KEY is not set (put it in .env or export it)");
+  if ((!dryRun || process.env.PRICING?.trim()) && !process.env.LLM_MODEL) {
+    die("LLM_MODEL is not set (put it in .env, export it, or use --model)");
   }
 
   console.log(`Fetching PR #${pr} ...`);

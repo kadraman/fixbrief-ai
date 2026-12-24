@@ -1,0 +1,49 @@
+{
+  "currency": "USD",
+  "providers": {
+    "openai": {
+      "gpt-6.3-astra": {
+        "inputPerMillion": 8,
+        "outputPerMillion": 40
+      },
+      "gpt-6.2-sol": {
+        "inputPerMillion": 2,
+        "outputPerMillion": 10
+      },
+      "gpt-6.1-terra": {
+        "inputPerMillion": 1,
+        "outputPerMillion": 5
+      },
+      "gpt-6-luna": {
+        "inputPerMillion": 0.1,
+        "outputPerMillion": 0.5
+      }
+    },
+    "anthropic": {
+      "claude-fable-5-2": {
+        "inputPerMillion": 8,
+        "outputPerMillion": 40,
+        "cacheCreationPerMillion": 10,
+        "cacheReadPerMillion": 0.2
+      },
+      "claude-opus-5-6": {
+        "inputPerMillion": 4,
+        "outputPerMillion": 20,
+        "cacheCreationPerMillion": 5,
+        "cacheReadPerMillion": 0.2
+      },
+      "claude-sonnet-5-6": {
+        "inputPerMillion": 2,
+        "outputPerMillion": 10,
+        "cacheCreationPerMillion": 2.5,
+        "cacheReadPerMillion": 0.1
+      },
+      "claude-haiku-5-5": {
+        "inputPerMillion": 0.1,
+        "outputPerMillion": 0.5,
+        "cacheCreationPerMillion": 0.125,
+        "cacheReadPerMillion": 0.01
+      }
+    }
+  }
+}

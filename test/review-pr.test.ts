@@ -28,16 +28,18 @@ test("parseArgs rejects unknown options and extra positionals", () => {
   assert.throws(() => parseArgs(["123", "--repo"]), /--repo needs a value/);
 });
 
-test("parseArgs maps provider/model/base-url onto the environment", () => {
+test("parseArgs maps provider/model/base-url/pricing onto the environment", () => {
   try {
-    parseArgs(["123", "--provider", "anthropic", "--model", "m", "--base-url", "https://x"]);
+    parseArgs(["123", "--provider", "anthropic", "--model", "m", "--base-url", "https://x", "--pricing", "@pricing.json"]);
     assert.equal(process.env.LLM_PROVIDER, "anthropic");
     assert.equal(process.env.LLM_MODEL, "m");
     assert.equal(process.env.LLM_BASE_URL, "https://x");
+    assert.equal(process.env.PRICING, "@pricing.json");
   } finally {
     delete process.env.LLM_PROVIDER;
     delete process.env.LLM_MODEL;
     delete process.env.LLM_BASE_URL;
+    delete process.env.PRICING;
   }
 });
 

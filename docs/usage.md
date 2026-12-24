@@ -81,6 +81,7 @@ Use `actions/checkout` with `fetch-depth: 0` (as in the example) so very large d
 |---|---|---|
 | `api-key` | required | provider API key |
 | `model` | required | model name (recommended: `gpt-6.1-terra`) |
+| `pricing` | | optional pricing JSON (inline, `@file`, or a file path) for estimated cost; blank disables cost estimates |
 | `provider` | `openai` | `openai` or `anthropic` |
 | `base-url` | | API root override; leave blank for OpenAI |
 | `temperature` | `0` | sampling temperature. gpt-5, gpt-6, and o-series models omit it. Set to `none` to omit it for any other model |
@@ -106,15 +107,50 @@ Use `actions/checkout` with `fetch-depth: 0` (as in the example) so very large d
 | `refute-base-url` | review base URL | API root for the disproof pass; when the provider changes and this is blank, the provider default is used |
 | `debug-artifacts` | `false` | when `true`, upload `findings.json`, `review-payload.json`, `fix-brief-targets.json`, and `scope.txt` (they contain code excerpts — leave off by default) |
 
-Engine-only environment variables (optional, for local runs or advanced tuning): `CONTEXT_CALLERS` (usages shown per changed symbol, default `3`), `CONTEXT_SYMBOLS` (symbols looked up per batch, default `12`), `CONTEXT_DOC_CHARS` (cap for the project-guidance excerpt, default `3000`). The action inputs above map to `CONTEXT_DEFINITIONS`, `DEFINITION_LINES`, `REFUTE`, `LLM_REFUTE_MODEL`, `LLM_REFUTE_PROVIDER`, and `LLM_REFUTE_BASE_URL`.
+Engine-only environment variables (optional, for local runs or advanced tuning): `CONTEXT_CALLERS` (usages shown per changed symbol, default `3`), `CONTEXT_SYMBOLS` (symbols looked up per batch, default `12`), `CONTEXT_DOC_CHARS` (cap for the project-guidance excerpt, default `3000`), and `DRY_RUN_OUTPUT_RATIO` (dry-run output/input ratio, default `0.1`). The action inputs above map to `CONTEXT_DEFINITIONS`, `DEFINITION_LINES`, `REFUTE`, `LLM_REFUTE_MODEL`, `LLM_REFUTE_PROVIDER`, and `LLM_REFUTE_BASE_URL`; `pricing` maps to `PRICING`.
 
 Outputs: `review-path`, `fix-brief-path`, `fix-brief-url`.
 
 ## Token usage and run status
 
-Normal review output ends with a compact `_LLM usage: ..._` footer. Large totals are approximate and marked with `~`, for example `_LLM usage: ~4.6k tokens (4.0k input / 0.6k output) across 16 calls._`; smaller values stay exact. The same line flows through `review.md`, `review-payload.json`, the workflow job summary, and the posting surfaces that consume them. Every HTTP attempt is counted, including review and consistency calls, JSON retries, malformed-finding repair, disproof, fix-brief generation, and failed requests. This is token accounting only; FixBrief AI does not calculate prices or dollar estimates.
+Normal review output ends with a compact `_LLM usage: ..._` footer. Large totals are approximate and marked with `~`, for example `_LLM usage: ~4.6k tokens (4.0k input / 0.6k output) across 16 calls._`; smaller values stay exact. The same line flows through `review.md`, `review-payload.json`, the workflow job summary, and the posting surfaces that consume them. Every HTTP attempt is counted, including review and consistency calls, JSON retries, malformed-finding repair, disproof, fix-brief generation, and failed requests. Token accounting is always on; price estimates are optional and configured separately as described below.
 
 `findings.json` retains the exact integer totals and records `status` (`ok`, `empty`, or `failed`) plus a `usage` object with `totals`, per-kind `byKind` totals, and individual `calls`. For Anthropic, `inputBreakdown` preserves uncached, cache-creation, and cache-read input tokens; all reported components are included in input and derived total usage. A null token value or component means unknown, not zero. Missing or incomplete provider data sets `complete: false` and adds a partial-data note to the footer. HTTP retries share a logical call ID and have increasing `attempt` numbers. `ok` can still list `failedBatches` after a partial failure; `empty` means there were no reviewable changes; `failed` means every batch failed, so findings are empty, failed batch labels and usage are preserved, and the engine exits 1.
+
+## Optional estimated cost
+
+Set the Action input `pricing`, the environment variable `PRICING`, or the direct-engine/local-driver option `--pricing` to enable cost estimates. The value can be inline JSON (starting with `{`), `@path`, or a bare path to a UTF-8 JSON file; relative paths are resolved from the process working directory. For Action runs, that directory is the checked-out PR workspace, so prefer inline JSON or a path outside the workspace (such as a file under `${{ runner.temp }}`) so the PR under review cannot alter the rates. Blank input disables pricing and writes `cost: null`. There is no built-in price table and no outbound pricing telemetry.
+
+A schema-valid starting point is available at [`examples/pricing.json`](../examples/pricing.json), containing a **2026-12-24 UTC snapshot** of current featured OpenAI and Anthropic models. See [`examples/pricing.md`](../examples/pricing.md) for official sources and important context/cache-tier assumptions; copy and verify the rates before use.
+
+```json
+{
+  "currency": "USD",
+  "providers": {
+    "openai": {
+      "model-id": { "inputPerMillion": 5, "outputPerMillion": 20 }
+    },
+    "anthropic": {
+      "claude-model": {
+        "inputPerMillion": 3,
+        "outputPerMillion": 15,
+        "cacheCreationPerMillion": 3.75,
+        "cacheReadPerMillion": 0.3
+      }
+    }
+  }
+}
+```
+
+The rates above are illustrative, not built-in or automatically updated prices. `currency` is an optional three-letter code (default `USD`); `providers` is required and nonempty. Rates are nonnegative numbers per million tokens. Provider and model keys are normalized to lowercase, and vendor prefixes are stripped from model IDs. Each rate is resolved independently using exact provider + model, then provider + `*`, then global `*` + model, then global `*` + `*`. Thus a specific rule can inherit an unspecified component from a less-specific rule.
+
+For Anthropic, `cacheCreationPerMillion` and `cacheReadPerMillion` price their respective reported components. They are optional when those components are zero, but required when nonzero cache tokens exist; the base input rate is never substituted for a cache rate. Only Anthropic cache components are broken out by the current usage model; cached-input discounts from other providers are not separately estimated. Missing usage, token components, models, or rates remain unknown and set `complete: false` with deterministic `incompleteReasons`. A cost field is `null` whenever any contributor to that field is unknown; independent fields with complete inputs may remain numeric, and the same rule applies separately to each `byKind` group. The footer explicitly marks partial results incomplete, and missing data is never silently converted to zero.
+
+When configured, `findings.json` gains a top-level `cost` object on `ok`, `empty`, and `failed` artifacts. It contains input, output, cache-creation, cache-read, and total costs, `complete`, `currency`, `basis`, per-kind `byKind` totals, and `incompleteReasons`. `inputCost` already includes `cacheCreationCost` and `cacheReadCost`; `totalCost` is `inputCost + outputCost`, so do not add the cache fields again. Actual cost is calculated after fix-brief generation, so that call is included; each call uses its own recorded provider and model, including a refute-model override. Zero calls with a valid configuration produce zero cost and `complete: true`. Artifact numbers retain useful precision (only floating-point noise is rounded), while human displays are approximate and marked `~`.
+
+Normal reviews append a separate `_Estimated cost: ~2.52 USD._` line after the usage footer. The same line reaches `review.md`, `review-payload.json`, the workflow job summary, and posting surfaces that consume the shared footer. Generated fix briefs include the usage line and, when configured, the cost line in their header. Empty-diff and total-failure paths retain cost in `findings.json` but do not synthesize a normal review footer.
+
+With pricing enabled, `--dry-run` also prints an estimated review/consistency cost without making API calls or requiring an API key. A model is required for rate selection. For each run and batch, input tokens are `floor(chars / 4)` and output tokens are `floor(input * DRY_RUN_OUTPUT_RATIO)` (default `0.1`). The heuristic covers diff-piece text only, not system-prompt or reference-context overhead. Fix-brief, disproof, repair, and retry/auxiliary calls are not estimated; the top-level and `byKind` completeness flags are therefore false and the result carries an explicit incomplete reason. Without pricing, dry-run retains its existing behavior and needs neither an API key nor a model.
 
 ## Legacy progress opt-in
 

@@ -26,6 +26,16 @@ const DIFF = [
   "@@ -1,2 +1,5 @@", " import os", "+def run(cmd):", "+    os.system(cmd)", "+    return True", " # end",
 ].join("\n");
 const LOCKFILE_DIFF = ["diff --git a/package-lock.json b/package-lock.json", "--- a/package-lock.json", "+++ b/package-lock.json", "@@ -1 +1 @@", "-a", "+b"].join("\n");
+const MOCK_PRICING = JSON.stringify({
+  currency: "USD",
+  providers: { openai: { "mock-model": { inputPerMillion: 100, outputPerMillion: 200 } } },
+});
+const ANTHROPIC_MOCK_PRICING = JSON.stringify({
+  currency: "USD",
+  providers: { anthropic: { "mock-model": {
+    inputPerMillion: 100, outputPerMillion: 200, cacheCreationPerMillion: 300, cacheReadPerMillion: 50,
+  } } },
+});
 
 const finding = (o: Record<string, unknown> = {}) => ({
   id: "S", category: "security", severity: "high", confidence: "high", file: "a.py", line: 3,
@@ -148,16 +158,19 @@ async function withAnthropicMock(reply: (call: number) => unknown, run: (baseUrl
   finally { await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve())); }
 }
 
-function runReview(baseUrl: string, outDir: string, diffPath: string, extraEnv: Record<string, string> = {}): Promise<{ code: number; stdout: string; stderr: string }> {
+function runReview(
+  baseUrl: string, outDir: string, diffPath: string, extraEnv: Record<string, string> = {}, extraArgs: string[] = [],
+): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const fixBrief = extraEnv.FIX_BRIEF === "true";
     const args = ["--experimental-strip-types", SCRIPT, "--diff", diffPath, "--out-dir", outDir];
     if (!fixBrief) args.push("--no-fix-brief");
+    args.push(...extraArgs);
     const child = spawn(process.execPath, args, {
       env: engineTestEnv({
         LLM_API_KEY: "test-key", LLM_MODEL: "mock-model", LLM_PROVIDER: "openai", LLM_BASE_URL: baseUrl,
         LLM_RETRY_DELAY: "0", WORKERS: "1", FIX_BRIEF: fixBrief ? "true" : "false",
-        LLM_TEMPERATURE: "", CONSISTENCY_RUNS: "1", REFUTE: "false", ...extraEnv,
+        LLM_TEMPERATURE: "", CONSISTENCY_RUNS: "1", REFUTE: "false", PRICING: "", ...extraEnv,
       }),
       windowsHide: true,
     });
@@ -200,6 +213,7 @@ test("e2e: release version is used by the CLI, provider user-agent, and findings
       assert.equal(seen.length, 1);
       assert.equal(seen[0].headers["user-agent"], `fixbrief-ai/${PACKAGE_VERSION}`);
       assert.equal(readFindings(dir).engineVersion, PACKAGE_VERSION);
+      assert.equal(readFindings(dir).cost, null);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -226,13 +240,15 @@ test("e2e: partial batch failures stay visible and exit 0", async () => {
   }
 });
 
-test("e2e: every batch invalid exits 1 and writes a failed usage artifact", async () => {
+test("e2e: every batch invalid exits 1 and writes a failed usage and cost artifact", async () => {
   const dir = mkdtempSync(join(tmpdir(), "fixbrief-ai-e2e-"));
   const diffPath = join(dir, "pr.diff");
   writeFileSync(diffPath, THREE_FILE_DIFF);
   try {
     await withBatchMock("all-prose", async (baseUrl) => {
-      const { code, stdout, stderr } = await runReview(baseUrl, dir, diffPath, { BATCH_CHARS: "1", MAX_BATCHES: "40" });
+      const { code, stdout, stderr } = await runReview(baseUrl, dir, diffPath, {
+        BATCH_CHARS: "1", MAX_BATCHES: "40", PRICING: MOCK_PRICING,
+      });
       const review = readFileSync(join(dir, "review.md"), "utf8");
       assert.equal(code, 1, `stdout:\n${stdout}\nstderr:\n${stderr}`);
       assert.doesNotMatch(review, /No actionable findings found\./);
@@ -250,6 +266,10 @@ test("e2e: every batch invalid exits 1 and writes a failed usage artifact", asyn
       assert.equal(file.usage.byKind.review.calls, 3);
       assert.equal(file.usage.byKind.retry.calls, 3);
       assert.ok(file.usage.calls.every((call: any) => call.attempt === 1 && call.status === "ok" && call.httpStatus === 200));
+      assert.equal(file.cost.inputCost, 0.0012);
+      assert.equal(file.cost.outputCost, 0.0036);
+      assert.equal(file.cost.totalCost, 0.0048);
+      assert.equal(file.cost.complete, true);
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -387,8 +407,8 @@ test("e2e: a failed extra run disables agreement scoring visibly", async () => {
   });
 });
 
-test("e2e: a diff with only skipped files writes an empty usage artifact without API calls", async () => {
-  await scenario(LOCKFILE_DIFF, () => ({ status: 500 }), {}, (r, out, seen) => {
+test("e2e: a diff with only skipped files writes an empty usage and cost artifact without API calls", async () => {
+  await scenario(LOCKFILE_DIFF, () => ({ status: 500 }), { PRICING: MOCK_PRICING }, (r, out, seen) => {
     assert.equal(r.code, 0, r.stderr);
     assert.equal(seen.length, 0);
     const file = readFindings(out);
@@ -400,6 +420,10 @@ test("e2e: a diff with only skipped files writes an empty usage artifact without
       inputTokens: null, outputTokens: null, totalTokens: null, complete: true,
     });
     assert.deepEqual(file.usage.calls, []);
+    assert.equal(file.cost.totalCost, 0);
+    assert.equal(file.cost.complete, true);
+    assert.equal(file.cost.basis, "provider-usage");
+    assert.deepEqual(file.cost.byKind, {});
   });
 });
 
@@ -477,6 +501,7 @@ test("e2e: anthropic provider uses the Messages API shape and parses content blo
     }, async (baseUrl, seen) => {
       const { code, stdout, stderr } = await runReview(baseUrl, dir, diffPath, {
         LLM_PROVIDER: "anthropic", LLM_MAX_OUTPUT_TOKENS: "4096", LLM_TEMPERATURE: "0.2",
+        PRICING: ANTHROPIC_MOCK_PRICING,
       });
       assert.equal(code, 0, `stdout:\n${stdout}\nstderr:\n${stderr}`);
       assert.equal(seen.length, 1);
@@ -507,15 +532,23 @@ test("e2e: anthropic provider uses the Messages API shape and parses content blo
         inputBreakdown: { uncachedInputTokens: 11, cacheCreationInputTokens: 5, cacheReadInputTokens: 3 },
         complete: true,
       });
-      assert.match(readFileSync(join(dir, "review.md"), "utf8"), /26 tokens \(19 input \/ 7 output\) across 1 call/);
+      const review = readFileSync(join(dir, "review.md"), "utf8");
+      assert.match(review, /26 tokens \(19 input \/ 7 output\) across 1 call/);
+      assert.equal(file.cost.complete, true);
+      assert.ok(Math.abs(file.cost.inputCost - 0.00275) < 1e-12);
+      assert.ok(Math.abs(file.cost.outputCost - 0.0014) < 1e-12);
+      assert.ok(Math.abs(file.cost.cacheCreationCost - 0.0015) < 1e-12);
+      assert.ok(Math.abs(file.cost.cacheReadCost - 0.00015) < 1e-12);
+      assert.ok(Math.abs(file.cost.totalCost - 0.00415) < 1e-12);
+      assert.ok(review.includes("_Estimated cost: ~0.00415 USD._"));
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("e2e: missing provider usage stays unknown and marks totals partial", async () => {
-  await scenario(DIFF, () => ({ status: 200, content: findingsJson() }), {}, (r, out) => {
+test("e2e: missing provider usage stays unknown and marks usage and cost totals partial", async () => {
+  await scenario(DIFF, () => ({ status: 200, content: findingsJson() }), { PRICING: MOCK_PRICING }, (r, out) => {
     assert.equal(r.code, 0, r.stderr);
     const file = readFindings(out);
     assert.equal(file.status, "ok");
@@ -525,8 +558,35 @@ test("e2e: missing provider usage stays unknown and marks totals partial", async
     });
     assert.equal(file.usage.calls[0].usage, null);
     const footer = "_LLM usage: unknown tokens (unknown input / unknown output) across 1 call (partial data: 1 missing, 0 incomplete)._";
-    assert.ok(readFileSync(join(out, "review.md"), "utf8").includes(footer));
+    const review = readFileSync(join(out, "review.md"), "utf8");
+    assert.ok(review.includes(footer));
     assert.ok(JSON.parse(readFileSync(join(out, "review-payload.json"), "utf8")).body.includes(footer));
+    assert.equal(file.cost.totalCost, null);
+    assert.equal(file.cost.complete, false);
+    assert.deepEqual(file.cost.incompleteReasons, ["missing usage"]);
+    assert.ok(review.includes("_Estimated cost: unknown USD (incomplete: missing usage)._"));
+  });
+});
+
+test("e2e: missing pricing rates stay unknown and mark the cost footer partial", async () => {
+  const pricing = JSON.stringify({
+    providers: { openai: { "mock-model": { inputPerMillion: 100 } } },
+  });
+  await scenario(DIFF, () => ({
+    status: 200,
+    content: findingsJson(),
+    usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 },
+  }), { PRICING: pricing }, (r, out) => {
+    assert.equal(r.code, 0, r.stderr);
+    const file = readFindings(out);
+    assert.equal(file.cost.inputCost, 0.1);
+    assert.equal(file.cost.outputCost, null);
+    assert.equal(file.cost.totalCost, null);
+    assert.equal(file.cost.complete, false);
+    assert.ok(file.cost.incompleteReasons.some((reason: string) => reason.includes("outputPerMillion")));
+    assert.ok(readFileSync(join(out, "review.md"), "utf8").includes(
+      "_Estimated cost: unknown USD (incomplete: missing output rate (outputPerMillion))._",
+    ));
   });
 });
 
@@ -581,6 +641,7 @@ test("e2e: usage covers every call kind and reaches all review surfaces", async 
     }, async (baseUrl, seen) => {
       const result = await runReview(baseUrl, dir, diffPath, {
         CONSISTENCY_RUNS: "2", REFUTE: "true", FIX_BRIEF: "true", GITHUB_STEP_SUMMARY: summaryPath,
+        PRICING: MOCK_PRICING,
       });
       assert.equal(result.code, 0, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
       assert.equal(seen.length, 6);
@@ -592,6 +653,14 @@ test("e2e: usage covers every call kind and reaches all review surfaces", async 
         calls: 6, reportedCalls: 6, missingUsageCalls: 0, partialUsageCalls: 0,
         inputTokens: 21000, outputTokens: 2100, totalTokens: 23100, complete: true,
       });
+      assert.equal(file.cost.currency, "USD");
+      assert.equal(file.cost.basis, "provider-usage");
+      assert.equal(file.cost.inputCost, 2.1);
+      assert.equal(file.cost.outputCost, 0.42);
+      assert.equal(file.cost.totalCost, 2.52);
+      assert.equal(file.cost.complete, true);
+      assert.deepEqual(file.cost.incompleteReasons, []);
+      assert.equal(file.cost.byKind["fix-brief"].totalCost, 0.72);
       const kinds = ["consistency", "fix-brief", "refute", "repair", "retry", "review"];
       assert.deepEqual(Object.keys(file.usage.byKind).sort(), kinds);
       for (const kind of kinds) assert.equal(file.usage.byKind[kind].calls, 1, kind);
@@ -608,14 +677,61 @@ test("e2e: usage covers every call kind and reaches all review surfaces", async 
       const payload = JSON.parse(readFileSync(join(dir, "review-payload.json"), "utf8"));
       const jobSummary = readFileSync(summaryPath, "utf8");
       for (const surface of [review, payload.body, jobSummary]) assert.ok(surface.includes(footer));
-      assert.match(readFileSync(join(dir, "fix-brief.md"), "utf8"), /### 1\. \[High\] broken/);
+      const costFooter = "_Estimated cost: ~2.52 USD._";
+      for (const surface of [review, payload.body, jobSummary]) assert.ok(surface.includes(costFooter));
+      const brief = readFileSync(join(dir, "fix-brief.md"), "utf8");
+      assert.match(brief, /### 1\. \[High\] broken/);
+      assert.ok(brief.includes(footer));
+      assert.ok(brief.includes(costFooter));
 
-      const metadata = JSON.stringify(file.usage);
+      const metadata = JSON.stringify({ usage: file.usage, cost: file.cost });
       assert.ok(!metadata.includes("os.system"));
       assert.ok(!metadata.includes("test-key"));
       assert.ok(!metadata.includes("PR title"));
       assert.ok(!metadata.includes("broken"));
     });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("e2e: dry-run without pricing needs neither an API key nor a model", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fixbrief-ai-e2e-"));
+  const diffPath = join(dir, "pr.diff");
+  writeFileSync(diffPath, DIFF);
+  try {
+    const result = await runReview("http://127.0.0.1:1/v1", dir, diffPath, {
+      LLM_API_KEY: "", LLM_MODEL: "", PRICING: "",
+    }, ["--dry-run"]);
+    assert.equal(result.code, 0, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+    assert.match(result.stdout, /Dry run: no API calls will be made/);
+    assert.doesNotMatch(result.stdout, /Estimated review cost/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("e2e: pricing-enabled dry-run estimates review calls without an API key", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fixbrief-ai-e2e-"));
+  const diffPath = join(dir, "pr.diff");
+  writeFileSync(diffPath, DIFF);
+  try {
+    const result = await runReview("http://127.0.0.1:1/v1", dir, diffPath, {
+      LLM_API_KEY: "", LLM_MODEL: "mock-model", PRICING: MOCK_PRICING,
+      CONSISTENCY_RUNS: "2", DRY_RUN_OUTPUT_RATIO: "0.25",
+    }, ["--dry-run"]);
+    assert.equal(result.code, 0, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`);
+    assert.ok(result.stdout.includes(
+      "_Estimated review cost: ~0.0136 USD (incomplete: auxiliary calls and retries are not estimated)._",
+    ), result.stdout);
+    assert.match(result.stdout, /output = floor\(input \* 0\.25\)/);
+    assert.match(result.stdout, /auxiliary calls and retries are not estimated/);
+
+    const missingModel = await runReview("http://127.0.0.1:1/v1", dir, diffPath, {
+      LLM_API_KEY: "", LLM_MODEL: "", PRICING: MOCK_PRICING,
+    }, ["--dry-run"]);
+    assert.equal(missingModel.code, 1);
+    assert.match(missingModel.stderr, /LLM_MODEL is not set/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

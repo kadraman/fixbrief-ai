@@ -7,11 +7,12 @@ Notable changes to FixBrief AI, formatted after [Keep a Changelog](https://keepa
 ### Added
 
 - Metadata-only token accounting for every LLM HTTP attempt, including consistency, repair, disproof, and fix-brief calls, with deterministic per-kind artifacts and a shared review/job-summary footer (#21).
-- Explicit `ok`, `empty`, and `failed` run statuses in `findings.json`, with usage preserved on empty-diff and total-failure paths (#21).
+- Optional inline/file pricing configuration with cache-aware estimated costs in `findings.json`, review/job-summary footers, fix-brief headers, and review/consistency-only dry-run estimates, plus a dated OpenAI/Anthropic example pricing file (#21).
+- Explicit `ok`, `empty`, and `failed` run statuses in `findings.json`, with usage and optional cost preserved on empty-diff and total-failure paths (#21).
 
 ### Changed
 
-- Review footers show compact approximate token summaries such as `~4.6k tokens (4.0k input / 0.6k output)`; `findings.json` retains exact integer totals (#21).
+- Review footers show compact approximate token summaries such as `~4.6k tokens (4.0k input / 0.6k output)` and, when configured, a separate approximate estimated-cost line; `findings.json` retains exact integer totals and precise cost values (#21).
 
 ### Fixed
 

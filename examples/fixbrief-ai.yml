@@ -61,5 +61,7 @@ jobs:
           model: ${{ vars.LLM_MODEL }}
           provider: ${{ vars.LLM_PROVIDER || 'openai' }}
           base-url: ${{ vars.LLM_BASE_URL }}
+          # Optional: copy examples/pricing.json outside the PR workspace and verify current rates.
+          # pricing: /absolute/path/to/pricing.json
           # Optional: limit categories (default all). Style/lint nits stay out of scope.
           # categories: security,compliance,quality
