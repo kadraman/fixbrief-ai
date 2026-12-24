@@ -8,7 +8,10 @@
 #   Variable  LLM_PROVIDER   (optional; default openai)
 #   Variable  LLM_BASE_URL   (optional; leave unset for OpenAI)
 #   Variable  LLM_REFUTE_MODEL (optional; stronger model for the disproof pass only)
-#   Variable  LLM_PRICING    (optional; inline JSON/@file/path; defaults to @examples/pricing.json)
+#   Variable  LLM_PRICING    (optional; inline JSON/@file/path)
+# When LLM_PRICING is unset, examples/pricing.json is validated first. A missing or
+# invalid automatic default warns and disables cost estimates instead of blocking the
+# review; explicit LLM_PRICING values pass through unchanged and remain fail-fast.
 # Optional Variables (passed through when set):
 #   LLM_MAX_OUTPUT_TOKENS, LLM_THINKING, LLM_REQUEST_TIMEOUT_MS
 # Set debug-artifacts: true only when you need findings.json (contains code excerpts).
@@ -37,13 +40,32 @@ jobs:
         with:
           fetch-depth: 0
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate automatic default pricing
+        id: default_pricing
+        if: ${{ vars.LLM_PRICING == '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if node --experimental-strip-types --input-type=module -e \
+            'import { loadPricingConfig } from "./src/pricing.ts"; loadPricingConfig("@examples/pricing.json");' \
+            >/dev/null 2>&1; then
+            echo "path=@examples/pricing.json" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Automatic default pricing is missing or invalid; continuing without cost estimates."
+            echo "path=" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: ./
         with:
           api-key: ${{ secrets.LLM_API_KEY }}
           model: ${{ vars.LLM_MODEL }}
           provider: ${{ vars.LLM_PROVIDER || 'openai' }}
           base-url: ${{ vars.LLM_BASE_URL }}
-          pricing: ${{ vars.LLM_PRICING || '@examples/pricing.json' }}
+          pricing: ${{ vars.LLM_PRICING || steps.default_pricing.outputs.path }}
           max-output-tokens: ${{ vars.LLM_MAX_OUTPUT_TOKENS || '8192' }}
           refute-model: ${{ vars.LLM_REFUTE_MODEL }}
           # Optional: limit categories (default all). Style/lint nits stay out of scope.
