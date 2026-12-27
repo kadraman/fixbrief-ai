@@ -1,40 +1,22 @@
-# Copy this to .github/workflows/fixbrief-ai.yml in the repo you want reviewed.
+# Copy this file to .github/workflows/fixbrief-ai.yml in the repo you want reviewed.
 #
-# Settings > Secrets and variables > Actions:
+# Setup — Settings > Secrets and variables > Actions:
 #   Secret    LLM_API_KEY    your provider's API key
 #   Variable  LLM_MODEL      model name (required; recommended gpt-6.1-terra)
-#   Variable  LLM_PROVIDER   "openai" (default) or "anthropic"
-#   Variable  LLM_BASE_URL   leave unset for OpenAI; set for DeepSeek/OpenRouter/etc.
+#   Variable  LLM_PROVIDER   optional: "openai" (default) or "anthropic"
+#   Variable  LLM_BASE_URL   optional: leave unset for OpenAI; set for DeepSeek/OpenRouter/etc.
 #
-# On synchronize it reviews only the new commits (before...PR head) when that
-# SHA is still an ancestor of the new head. If every finding already has an
-# unresolved review thread and the checklist gains no items, it stays silent so
-# the earlier immutable review remains (including its formatting and ordering).
-# Draft pull requests are skipped by default (skip-drafts input, Copilot-style):
-# ready_for_review in the trigger types below makes the review run once the PR
-# is marked ready for review. Set skip-drafts: false to review drafts too.
-# In the normal path, each non-quiet round submits one review whose body carries
-# the cumulative summary: the overview and every unresolved FixBrief thread,
-# sorted Critical → High → Medium → Low → Info → unknown legacy, then ascending
-# comment ID, with thread links and new labels, resolved findings, the run footer,
-# and the fix-brief link. Checklist-only and resolved sections are not reordered.
-# Inline threads attach to the review (Copilot-style). The supplied Action creates
-# no progress or separate summary comment by default; batch progress stays in the
-# workflow log, and issue comments are used for checklists and fallbacks.
-# Findings without a thread share one editable standalone checklist comment,
-# linked from the review body. Standalone wins whenever present; embedded copies
-# never outrank it and direct edits are non-authoritative in that case. With no
-# standalone, the selected unified snapshot is the migration input. Authority is
-# not mutability: fallback paths can POST/PATCH embedded bodies, including when no
-# standalone exists. Critical/high and fix-brief medium findings are review
-# threads. A file that is in the diff but whose line is not commentable gets a
-# file comment; other unplaceable findings go into the checklist comment.
-# Default consistency-runs is 2: agreement adjusts confidence; critical/high that
-# clear the floor still publish as one-offs. refute defaults to true: one extra
-# call can drop a publishable finding when the checkout shows it is false.
-# Set refute-model to use a stronger model for that pass only.
-# Set debug-artifacts: true only when
-# you need findings.json / review-payload.json (they contain code excerpts).
+# Behavior in brief:
+#   - Draft PRs are skipped by default (skip-drafts input); the ready_for_review
+#     trigger below runs the review once the PR is marked ready. Set
+#     skip-drafts: false to review drafts too.
+#   - On synchronize, only the new commits are reviewed when the previous head
+#     is still an ancestor; otherwise the full PR diff. Quiet rounds post nothing.
+#   - Findings post as inline review threads; unplaceable ones share one editable
+#     checklist comment linked from the review body.
+#
+# Full behavior and configuration reference:
+#   https://github.com/kadraman/fixbrief-ai/blob/main/docs/usage.md
 
 name: FixBrief AI - PR Review
 

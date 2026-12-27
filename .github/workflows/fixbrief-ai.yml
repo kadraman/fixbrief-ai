@@ -1,21 +1,18 @@
-# Self-review: runs this repo's composite action against its own PRs.
-# synchronize reviews only the new commits (before...PR head) when that SHA is
-# still an ancestor of the new head; otherwise it reviews the full PR.
-# Draft PRs are skipped by default (skip-drafts input); ready_for_review in the
-# trigger types runs the review once a PR is marked ready for review.
+# Self-review: runs this repo's composite action (uses: ./) against its own PRs.
+# Behavior matches examples/fixbrief-ai.yml (drafts skipped by default,
+# incremental synchronize, quiet rounds post nothing); full reference: docs/usage.md.
 #
-# Expects Settings > Secrets and variables > Actions:
+# Setup — Settings > Secrets and variables > Actions:
 #   Secret    LLM_API_KEY
 #   Variable  LLM_MODEL      (required; recommended gpt-6.1-terra)
 #   Variable  LLM_PROVIDER   (optional; default openai)
 #   Variable  LLM_BASE_URL   (optional; leave unset for OpenAI)
 #   Variable  LLM_REFUTE_MODEL (optional; stronger model for the disproof pass only)
-#   Variable  LLM_PRICING    (optional; inline JSON/@file/path)
-# When LLM_PRICING is unset, examples/pricing.json is validated first. A missing or
-# invalid automatic default warns and disables cost estimates instead of blocking the
-# review; explicit LLM_PRICING values pass through unchanged and remain fail-fast.
-# Optional Variables (passed through when set):
-#   LLM_MAX_OUTPUT_TOKENS, LLM_THINKING, LLM_REQUEST_TIMEOUT_MS
+#   Variable  LLM_PRICING    (optional; inline JSON/@file/path; when unset,
+#                             examples/pricing.json is tried first — a bad default
+#                             warns, explicit values stay fail-fast)
+#   Optional pass-through: LLM_MAX_OUTPUT_TOKENS, LLM_THINKING,
+#                             LLM_REQUEST_TIMEOUT_MS
 # Set debug-artifacts: true only when you need findings.json (contains code excerpts).
 
 name: FixBrief AI
