@@ -9,6 +9,10 @@
   "scripts": {
     "review": "node --experimental-strip-types src/fixbrief-ai.ts",
     "review-pr": "node --experimental-strip-types scripts/review-pr.ts",
-    "test": "node --experimental-strip-types --test \"test/**/*.test.ts\""
+    "test": "node --experimental-strip-types --test \"test/**/*.test.ts\"",
+    "codefence": "codefence scan --staged"
+  },
+  "devDependencies": {
+    "codefence": "^0.2.0"
   }
 }

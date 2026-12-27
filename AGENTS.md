@@ -32,3 +32,22 @@ Review-critical summary, kept inline because the self-review LLM reads only this
 
 - If pending-review submission and fallback publishing both fail, `scripts/review-pr.ts --post` can still print a success message and return 0; the Action publish path returns 1. Do not claim this local exit-status path is fixed.
 - Fallback creation/submission and report-back paths can POST or PATCH embedded fallback checklist bodies instead of performing the normal standalone migration, including when no standalone exists. When a standalone does exist, they can target a non-canonical copy whose edits the selector ignores on the next read. Do not claim this fallback targeting/migration limitation is fixed.
+
+# Agent instructions
+
+<!-- codefence-guardrails:start -->
+## Codefence guardrails (automatic)
+
+**Run scans yourself. Do not wait for the user to ask.**
+
+### Before finishing any task that changed code
+
+1. Run in the terminal: `codefence scan --staged` (or `npm run codefence`).
+2. Fix any findings reported by the scan (dependency manifests in the change set also trigger vulnerability checks).
+3. Repeat until `codefence scan --staged` exits 0.
+
+**Do not** complete the task while scans fail unless the user explicitly waives risk.
+
+Prereqs: `codefence` CLI (`npm i codefence`).
+
+<!-- codefence-guardrails:end -->

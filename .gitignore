@@ -32,3 +32,4 @@ prsignals-out/
 
 # Calibration harness (diffs, model output, labels)
 calibration/
+.codefence/
