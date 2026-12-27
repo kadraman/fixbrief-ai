@@ -59,7 +59,7 @@ node --experimental-strip-types src/fixbrief-ai.ts --diff my.diff --dry-run
    | `LLM_MODEL` | Variable | required; recommended default `gpt-6.1-terra` |
    | `LLM_PROVIDER` | Variable | `openai` (default) or `anthropic` |
    | `LLM_BASE_URL` | Variable | leave unset for OpenAI; set for DeepSeek/OpenRouter/etc. |
-2. Copy `examples/fixbrief-ai.yml` to `.github/workflows/fixbrief-ai.yml` and replace `kadraman/fixbrief-ai@v1` with your action reference. The example triggers on `opened`, `synchronize`, `reopened`, and `ready_for_review`: draft PRs are skipped by default (`skip-drafts: true`), and marking a PR ready for review fires the `ready_for_review` event that runs the first review. If your workflow omits `ready_for_review`, a draft PR never gets reviewed at all — add it, or set `skip-drafts: false`.
+2. Copy `examples/fixbrief-ai.yml` to `.github/workflows/fixbrief-ai.yml` and replace `kadraman/fixbrief-ai@v1` with your action reference. The example triggers on `opened`, `synchronize`, `reopened`, and `ready_for_review`: draft PRs are skipped by default (`skip-drafts: true`), and marking a PR ready for review fires the `ready_for_review` event that runs the first review. If your workflow omits `ready_for_review`, marking the PR ready fires no run — and a later push triggers only an incremental `synchronize` review of its new commits, so changes made while the PR was a draft can stay unreviewed. Add `ready_for_review` to the types, or set `skip-drafts: false`.
 
 Use `actions/checkout` with `fetch-depth: 0` (as in the example) so very large diffs aren't limited by GitHub's API, synchronize can resolve `github.event.before`, and diffs are computed against the PR head SHA rather than the synthetic merge commit.
 
