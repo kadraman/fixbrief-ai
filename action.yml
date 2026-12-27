@@ -20,7 +20,7 @@ inputs:
   provider:
     description: "API protocol: 'openai' (any OpenAI-compatible API) or 'anthropic'."
     required: false
-    default: openai
+    default: "openai"
   base-url:
     description: Optional API root override (e.g. https://api.deepseek.com). Leave blank for OpenAI.
     required: false
@@ -73,6 +73,10 @@ inputs:
     description: "'true' to post reviews, threads, checklists, and fallbacks to GitHub; fix-brief generation and artifact upload still follow 'fix-brief'."
     required: false
     default: "true"
+  skip-drafts:
+    description: "'true' to skip the review while the pull request is a draft (Copilot-style); it runs when the PR is marked ready for review, which requires the workflow to trigger on the ready_for_review event. Set to 'false' to review drafts too."
+    required: false
+    default: "true"
   github-token:
     description: "Token used to read existing review state and post reviews or comments (needs pull-requests: write)."
     required: false
@@ -110,7 +114,7 @@ inputs:
     required: false
     default: ""
   debug-artifacts:
-    description: "true to upload findings.json, review-payload.json, fix-brief-targets.json, and scope.txt (they contain code excerpts — keep off unless you need them)."
+    description: "'true' to upload findings.json, review-payload.json, fix-brief-targets.json, and scope.txt (they contain code excerpts — keep off unless you need them)."
     required: false
     default: "false"
 
@@ -139,6 +143,8 @@ runs:
         BEFORE_SHA: ${{ github.event.before }}
         PR_ACTION: ${{ github.event.action }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_DRAFT: ${{ github.event.pull_request.draft }}
+        SKIP_DRAFTS: ${{ inputs.skip-drafts }}
         DIFF_CONTEXT_LINES: ${{ inputs.diff-context-lines }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: |
@@ -150,12 +156,14 @@ runs:
         bash "$ACTION_PATH/scripts/compute-diffs.sh"
 
     - name: Set up Node.js for the TypeScript entry points
+      if: steps.diffs.outputs.skip != 'true'
       uses: actions/setup-node@v4
       with:
         node-version: 22
 
     - name: Run review
       id: review
+      if: steps.diffs.outputs.skip != 'true'
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
@@ -198,7 +206,7 @@ runs:
 
     - name: Post review to GitHub
       id: post
-      if: inputs.post-comment == 'true' && github.event.pull_request
+      if: steps.diffs.outputs.skip != 'true' && inputs.post-comment == 'true' && github.event.pull_request
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -212,7 +220,7 @@ runs:
         node --experimental-strip-types "$ACTION_PATH/src/post-review.ts" "$RUNNER_TEMP/fixbrief-ai"
 
     - name: Attach fix-brief report-back
-      if: steps.review.outputs.has_brief == 'true'
+      if: steps.diffs.outputs.skip != 'true' && steps.review.outputs.has_brief == 'true'
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
@@ -223,7 +231,7 @@ runs:
 
     - name: Upload fix brief
       id: upload
-      if: steps.review.outputs.has_brief == 'true'
+      if: steps.diffs.outputs.skip != 'true' && steps.review.outputs.has_brief == 'true'
       uses: actions/upload-artifact@v4
       with:
         name: fix-brief-pr-${{ github.event.pull_request.number }}
@@ -231,7 +239,7 @@ runs:
         retention-days: 14
 
     - name: Submit the review with its overview body
-      if: ${{ !cancelled() && steps.post.outputs.overview == 'true' }}
+      if: ${{ !cancelled() && steps.diffs.outputs.skip != 'true' && steps.post.outputs.overview == 'true' }}
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
@@ -252,7 +260,7 @@ runs:
         node --experimental-strip-types "$ACTION_PATH/src/action-steps.ts" publish
 
     - name: Upload debug artifacts
-      if: always() && inputs.debug-artifacts == 'true'
+      if: always() && steps.diffs.outputs.skip != 'true' && inputs.debug-artifacts == 'true'
       uses: actions/upload-artifact@v4
       with:
         name: fixbrief-ai-debug-pr-${{ github.event.pull_request.number }}

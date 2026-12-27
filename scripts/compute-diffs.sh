@@ -3,13 +3,24 @@
 #   pr.diff      what the model reads: the newest commits on a push (incremental) or the whole PR, with extra context lines
 #   anchor.diff  GitHub's own view of the whole PR diff; inline comments are only valid on its lines
 #
-# Inputs (environment): OUT_DIR, BASE_REF, PR_HEAD_SHA (required); PR_ACTION, BEFORE_SHA, DIFF_CONTEXT_LINES, PR_NUMBER (optional).
-# Outputs: $OUT_DIR/pr.diff, $OUT_DIR/anchor.diff, $OUT_DIR/scope.txt ("incremental" or "full"), and `scope=` in $GITHUB_OUTPUT.
+# Inputs (environment): OUT_DIR, BASE_REF, PR_HEAD_SHA (required); PR_ACTION, BEFORE_SHA, DIFF_CONTEXT_LINES, PR_NUMBER, PR_DRAFT, SKIP_DRAFTS (optional).
+# Outputs: $OUT_DIR/pr.diff, $OUT_DIR/anchor.diff, $OUT_DIR/scope.txt ("incremental" or "full"), and `scope=` plus `skip=` in $GITHUB_OUTPUT.
+# When the PR is a draft and SKIP_DRAFTS is not "false", the script exits 0 after writing `skip=true` to $GITHUB_OUTPUT (a ::notice:: explains why);
+# every later action.yml step is gated on `steps.diffs.outputs.skip != 'true'`, so the review runs once the PR is marked ready for review.
 set -euo pipefail
 
 : "${OUT_DIR:?OUT_DIR is required}" "${BASE_REF:?BASE_REF is required}" "${PR_HEAD_SHA:?PR_HEAD_SHA is required}"
 CONTEXT_LINES="${DIFF_CONTEXT_LINES:-10}"
 [[ "$CONTEXT_LINES" =~ ^[0-9]+$ ]] || { echo "DIFF_CONTEXT_LINES must be a non-negative integer" >&2; exit 1; }
+
+# Copilot-style draft gate: skip while the pull request is a draft unless SKIP_DRAFTS is "false".
+if [ "${SKIP_DRAFTS:-true}" != "false" ] && [ "${PR_DRAFT:-false}" = "true" ]; then
+  [ -z "${GITHUB_OUTPUT:-}" ] || echo "skip=true" >> "$GITHUB_OUTPUT"
+  echo "::notice::Pull request is a draft; skipping the review (skip-drafts input). Mark the PR ready for review to run it."
+  exit 0
+fi
+[ -z "${GITHUB_OUTPUT:-}" ] || echo "skip=false" >> "$GITHUB_OUTPUT"
+
 mkdir -p "$OUT_DIR"
 
 git fetch --no-tags --quiet origin "$BASE_REF" 2>/dev/null || true

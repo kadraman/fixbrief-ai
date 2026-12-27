@@ -24,7 +24,7 @@ name: FixBrief AI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -46,7 +46,7 @@ jobs:
           model: ${{ vars.LLM_MODEL }}
 ```
 
-The [full setup guide](docs/usage.md) explains `fetch-depth: 0`, the fork guard, and provider examples; forks of this action should replace `kadraman/fixbrief-ai@v1` with their own reference.
+The [full setup guide](docs/usage.md) explains `fetch-depth: 0`, the fork guard, and provider examples; forks of this action should replace `kadraman/fixbrief-ai@v1` with their own reference. Draft pull requests are skipped by default (Copilot-style, the `skip-drafts` input); `ready_for_review` in the trigger types makes the review run once a PR is marked ready for review — set `skip-drafts: false` to review drafts too.
 
 ## Inputs
 

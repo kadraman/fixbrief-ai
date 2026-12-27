@@ -59,7 +59,7 @@ node --experimental-strip-types src/fixbrief-ai.ts --diff my.diff --dry-run
    | `LLM_MODEL` | Variable | required; recommended default `gpt-6.1-terra` |
    | `LLM_PROVIDER` | Variable | `openai` (default) or `anthropic` |
    | `LLM_BASE_URL` | Variable | leave unset for OpenAI; set for DeepSeek/OpenRouter/etc. |
-2. Copy `examples/fixbrief-ai.yml` to `.github/workflows/fixbrief-ai.yml` and replace `kadraman/fixbrief-ai@v1` with your action reference.
+2. Copy `examples/fixbrief-ai.yml` to `.github/workflows/fixbrief-ai.yml` and replace `kadraman/fixbrief-ai@v1` with your action reference. The example triggers on `opened`, `synchronize`, `reopened`, and `ready_for_review`: draft PRs are skipped by default (`skip-drafts: true`), and marking a PR ready for review fires the `ready_for_review` event that runs the first review. If your workflow omits `ready_for_review`, marking the PR ready fires no run — and a later push triggers only an incremental `synchronize` review of its new commits, so changes made while the PR was a draft can stay unreviewed. Add `ready_for_review` to the types, or set `skip-drafts: false`.
 
 Use `actions/checkout` with `fetch-depth: 0` (as in the example) so very large diffs aren't limited by GitHub's API, synchronize can resolve `github.event.before`, and diffs are computed against the PR head SHA rather than the synthetic merge commit.
 
@@ -96,6 +96,7 @@ Use `actions/checkout` with `fetch-depth: 0` (as in the example) so very large d
 | `workers` | `3` | parallel API calls |
 | `fix-brief` | `true` | also produce `fix-brief.md` (PR-gated findings plus medium severity at ≥ `0.75`; override with env `FIX_BRIEF_MEDIUM_CONFIDENCE`) |
 | `post-comment` | `true` | post reviews, threads, checklists, and fallbacks to GitHub; fix-brief generation and artifact upload still follow `fix-brief` |
+| `skip-drafts` | `true` | skip the review while the pull request is a draft (Copilot-style); it runs when the PR is marked ready for review, which needs the `ready_for_review` event in the workflow's trigger `types`. Set to `false` to review drafts too. Action only — the local driver has no draft concept |
 | `github-token` | `github.token` | read existing review state and post reviews or comments; needs `pull-requests: write` |
 | `diff-context-lines` | `10` | lines of context around each change in the diff the model reads (GitHub's own diff has 3; inline comments are still anchored to that PR diff) |
 | `context-chars` | `12000` | cap for the reference context (PR file overview, project guidance, other usages of changed symbols, and bodies of functions those lines call) added to each review call; `0` turns the block off. This is a checkout lookup, not an embedding index |
@@ -215,6 +216,7 @@ or paste/attach it in Copilot, Cursor, or a chat session. The brief tells the as
 
 ### What gets posted, and when
 
+- **Draft pull requests:** skipped by default (`skip-drafts: true`, Copilot-style) — the run ends after a notice and posts nothing. Marking the PR ready for review fires `ready_for_review`, which reviews the full PR diff like an opened PR. Set `skip-drafts: false` to review drafts as they are opened and pushed.
 - **Opened / reopened:** FixBrief AI reviews the full PR diff (`origin/<base>...<PR head SHA>`) and posts a gated PR review; zero-thread rounds receive a full body-only review with an explicit empty-gate overview. Diffs use the PR head commit, not the synthetic merge `HEAD` that `actions/checkout` lands on for `pull_request` events. The findings are inline threads on the review, and the review's body carries the whole overview — the PR overview, the coverage line and per-file summary, the run footer, the open/resolved findings list, and the fix-brief link — Copilot-style, with no separate summary comment in this path. Findings that could not be attached to a thread are listed in one editable checklist comment, linked from the review body.
 - **Synchronize (new commits):** it reviews only the new commits (`before...<PR head SHA>`) when that prior SHA is still an ancestor of the new head. Force-push, rebase, or a missing previous head falls back to the full PR diff. The model sees `diff-context-lines` of context; review threads are anchored to GitHub's own PR diff. If every finding already has an unresolved thread and the checklist does not gain items, **no new review is posted**, so the earlier review stays in place. When a new review is posted, its body's Open findings section lists every unresolved FixBrief thread on the PR (earlier runs' included), sorted **Critical → High → Medium → Low → Info → unknown legacy**, then **ascending comment ID**. Checklist-only and resolved sections are not reordered, and an incremental push never shrinks the summary to the last push alone. Each published review is new (reviews cannot be edited), and earlier reviews remain as history. Because quiet runs do not publish, rendering- or ordering-only changes do not rewrite an earlier review; they appear in the next non-quiet review.
 - The review footer names the range (`Reviewed changes since <sha>` vs the full PR) so a partial review is obvious.
@@ -253,3 +255,5 @@ Limitations: batches are reviewed independently, so problems that span files in 
 | `Review failed for this part` in the review body or fallback issue comment | That batch errored after retries; the files are named in the message |
 | Context-length errors | Lower `batch-chars` |
 | `git diff failed` in the action log | Shallow checkout; use `fetch-depth: 0` |
+| Run ends with "Pull request is a draft" and posts nothing | `skip-drafts` is `true` (default); mark the PR ready for review, or set `skip-drafts: false` |
+| PR marked ready for review but no review runs | The workflow's trigger `types` lack `ready_for_review` |

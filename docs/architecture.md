@@ -6,7 +6,7 @@ Contributor-oriented overview of how FixBrief AI is put together. Repository pol
 
 The composite Action ([../action.yml](../action.yml)) runs these steps on `pull_request` events:
 
-1. **Compute diffs** — `scripts/compute-diffs.sh` produces the review diff and the GitHub PR anchor diff.
+1. **Compute diffs** — `scripts/compute-diffs.sh` produces the review diff and the GitHub PR anchor diff. It first applies the draft gate: when the PR is a draft and `skip-drafts` is not `false`, it exits 0 after writing `skip=true` to `$GITHUB_OUTPUT` (with a `::notice::`), and every later step is gated on `steps.diffs.outputs.skip != 'true'`; otherwise it writes `skip=false`.
 2. **Run review** — `src/action-steps.ts run-review` drives the engine (`src/fixbrief-ai.ts`): diff splitting and batching, LLM review calls with consistency runs, confidence scoring, and the refute (disproof) pass. Produces `findings.json`, the review payload, and `fix-brief.md`.
 3. **Post review to GitHub** — `src/post-review.ts` posts inline threads, file comments, and the on-demand checklist comment.
 4. **Attach fix-brief report-back** — `src/action-steps.ts attach` adds per-finding PR reply commands to the brief.

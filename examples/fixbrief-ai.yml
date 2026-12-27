@@ -10,6 +10,9 @@
 # SHA is still an ancestor of the new head. If every finding already has an
 # unresolved review thread and the checklist gains no items, it stays silent so
 # the earlier immutable review remains (including its formatting and ordering).
+# Draft pull requests are skipped by default (skip-drafts input, Copilot-style):
+# ready_for_review in the trigger types below makes the review run once the PR
+# is marked ready for review. Set skip-drafts: false to review drafts too.
 # In the normal path, each non-quiet round submits one review whose body carries
 # the cumulative summary: the overview and every unresolved FixBrief thread,
 # sorted Critical → High → Medium → Low → Info → unknown legacy, then ascending
@@ -37,7 +40,7 @@ name: FixBrief AI - PR Review
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -65,3 +68,5 @@ jobs:
           # pricing: /absolute/path/to/pricing.json
           # Optional: limit categories (default all). Style/lint nits stay out of scope.
           # categories: security,compliance,quality
+          # Optional: review draft PRs too (default true skips them until ready for review).
+          # skip-drafts: false

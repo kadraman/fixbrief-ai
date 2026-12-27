@@ -4,6 +4,10 @@ Notable changes to FixBrief AI, formatted after [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Changed
+
+- Draft pull requests are skipped by default (Copilot-style): the new `skip-drafts` input (default `true`) ends the run after a notice before any diff or LLM work, and every later Action step is gated on it. The example and self-review workflows now trigger on `ready_for_review` so the review runs when a PR is marked ready; workflows that omit that trigger type should add it or set `skip-drafts: false`.
+
 ## [v1.3.0] - 2026-12-24
 
 ### Added
