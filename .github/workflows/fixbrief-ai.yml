@@ -1,6 +1,8 @@
 # Self-review: runs this repo's composite action against its own PRs.
 # synchronize reviews only the new commits (before...PR head) when that SHA is
 # still an ancestor of the new head; otherwise it reviews the full PR.
+# Draft PRs are skipped by default (skip-drafts input); ready_for_review in the
+# trigger types runs the review once a PR is marked ready for review.
 #
 # Expects Settings > Secrets and variables > Actions:
 #   Secret    LLM_API_KEY
@@ -20,7 +22,7 @@ name: FixBrief AI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read

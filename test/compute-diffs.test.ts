@@ -106,3 +106,39 @@ test("reoects a bad DIFF_CONTEXT_LINES", () => {
     assert.throws(() => run(dir, { PR_HEAD_SHA: p2, DIFF_CONTEXT_LINES: "lots" }), /DIFF_CONTEXT_LINES/);
   } finally { cleanup(dir); }
 });
+
+test("draft PR: exits 0 before any diff work and writes skip=true for the action's step gates", () => {
+  const { dir, p2 } = scenario();
+  const ghOut = join(dir, "github-output.txt");
+  try {
+    const out = run(dir, { PR_ACTION: "opened", PR_HEAD_SHA: p2, PR_DRAFT: "true", GITHUB_OUTPUT: ghOut });
+    assert.match(out, /::notice::Pull request is a draft/);
+    assert.match(readFileSync(ghOut, "utf8"), /^skip=true$/m);
+    assert.equal(existsSync(join(dir, "out", "pr.diff")), false, "no review diff is computed for a skipped draft");
+    assert.equal(existsSync(join(dir, "out", "anchor.diff")), false);
+    assert.equal(existsSync(join(dir, "out", "scope.txt")), false);
+  } finally { cleanup(dir); }
+});
+
+test("draft PR with SKIP_DRAFTS=false: reviews normally and writes skip=false", () => {
+  const { dir, p2 } = scenario();
+  const ghOut = join(dir, "github-output.txt");
+  try {
+    run(dir, { PR_ACTION: "opened", PR_HEAD_SHA: p2, PR_DRAFT: "true", SKIP_DRAFTS: "false", GITHUB_OUTPUT: ghOut });
+    assert.equal(scope(dir), "full");
+    assert.deepEqual(files(dir, "pr.diff"), ["feat1.txt", "feat2.txt", "long.txt"]);
+    const outputs = readFileSync(ghOut, "utf8");
+    assert.match(outputs, /^skip=false$/m);
+    assert.doesNotMatch(outputs, /^skip=true$/m);
+  } finally { cleanup(dir); }
+});
+
+test("non-draft PR (PR_DRAFT unset): still writes skip=false so every later action step stays enabled", () => {
+  const { dir, p2 } = scenario();
+  const ghOut = join(dir, "github-output.txt");
+  try {
+    run(dir, { PR_ACTION: "opened", PR_HEAD_SHA: p2, GITHUB_OUTPUT: ghOut });
+    assert.equal(scope(dir), "full");
+    assert.match(readFileSync(ghOut, "utf8"), /^skip=false$/m);
+  } finally { cleanup(dir); }
+});
