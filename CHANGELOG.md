@@ -4,6 +4,10 @@ Notable changes to FixBrief AI, formatted after [Keep a Changelog](https://keepa
 
 ## [Unreleased]
 
+### Added
+
+- Guarded release preparation through `npm run release -- prepare`: read-only dry-run preflight, pinned main SHA and green-CI checks, consistent version-document updates, `--no-track` release branches, explicit branch-only pushes, and release PR creation (#32 phase 1). Tag moves and GitHub Release publishing remain manual.
+
 ### Changed
 
 - Draft pull requests are skipped by default (Copilot-style): the new `skip-drafts` input (default `true`) ends the run after a notice before any diff or LLM work, and every later Action step is gated on it. The example and self-review workflows now trigger on `ready_for_review` so the review runs when a PR is marked ready; workflows that omit that trigger type should add it or set `skip-drafts: false`.

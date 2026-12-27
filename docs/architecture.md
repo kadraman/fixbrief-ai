@@ -53,6 +53,7 @@ scripts/                   local CLIs and Action helpers
   review-pr.ts             run against an existing PR from your machine (macOS/Linux/Windows)
   compute-diffs.sh         review diff + GitHub PR anchor diff for Actions
   calibrate.ts             calibration harness for confidence thresholds
+  release.ts               guarded dry-run/preflight and release PR preparation; publishing stays manual
 test/                      unit tests (one file per module)
   e2e/                     process-level engine and context tests
 examples/fixbrief-ai.yml   workflow that uses the action

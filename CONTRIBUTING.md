@@ -41,18 +41,32 @@ Thanks for considering a contribution to FixBrief AI. Repository policy for agen
 
 Releases are cut from `main`. Version tags follow `vMAJOR.MINOR.PATCH` on the v1 line, and the floating `v1` major tag always points at the latest release commit on `main` — it is what the README example (`kadraman/fixbrief-ai@v1`) follows, so it must move with every release.
 
-### Release checklist
+### Release preparation
 
-Releases are manual (there is no release workflow). For each release:
+Release preparation is guarded by `scripts/release.ts`; tag moves and GitHub Release publishing remain manual while #32 is implemented incrementally.
 
-1. Land the change on `main` via a pull request with CI green.
-2. Update [CHANGELOG.md](CHANGELOG.md): move the `Unreleased` entries under the new version heading with the release date (Keep a Changelog format; dates are the tagged commit dates).
-3. Bump `"version"` in [package.json](package.json) — the engine reads it for `--version`, the LLM `user-agent` header, and `findings.json`'s `engineVersion`. The old hardcoded stamp drifted across v1.1.0/v1.2.0; see #20.
-4. Update the "currently vX.Y.Z" mention in [SECURITY.md](SECURITY.md).
-5. Verify: `npm test` is green and `node --experimental-strip-types src/fixbrief-ai.ts --version` prints the new version.
-6. Create an annotated tag `vX.Y.Z` on the `main` commit and push it.
-7. Move the floating `v1` tag to the same commit (force-update and push) so `@v1` users receive the release.
-8. Create the GitHub release for the tag, with notes taken from the changelog entry.
+1. Land the feature on `main` via a pull request with CI green. Add maintainer-written notes under `CHANGELOG.md`'s `Unreleased` heading and use `Unreleased (post-vX.Y.Z)` for any new decision in `docs/decisions.md`.
+2. Start from a clean local `main`, fetch and review `origin/main`, and record its full commit SHA. Rehearse the release without changing files or refs:
+
+   ```bash
+   npm run release -- prepare --version X.Y.Z --base-sha FULL_MAIN_SHA --dry-run
+   ```
+
+   Dry-run validates the local and remote base SHA, clean `main`, green `ci.yml` push run, unused release branch/tag/GitHub Release, floating `v1`, and consistency across `package.json`, `CHANGELOG.md`, `SECURITY.md`, and `docs/decisions.md`. It prints every planned write but does not edit files, run the release tests, create branches or commits, push, or call a mutating GitHub endpoint.
+3. Run the same command without `--dry-run`. The helper creates `release/vX-Y-Z` with `git switch --no-track`, updates the version documents, verifies the engine version and `npm test`, rejects unexpected diff files, and commits the release. It rechecks remote `main`, the target tag/release, and floating `v1` before pushing only `refs/heads/release/vX-Y-Z:refs/heads/release/vX-Y-Z`; it never pushes `main` and does not set an upstream. It then opens a regular PR against `main` so CI and dogfood review run.
+4. Review the changelog content and complete PR diff, adjudicate review threads, and merge only after CI is green. The date defaults to the UTC preparation date; pass `--date YYYY-MM-DD` to override it. If the PR merges on a different date, correct the changelog and decision dates before tagging because release dates are the tagged commit dates.
+
+Failures before the push leave the local release branch and edits available for inspection; the helper never resets them automatically. If PR creation fails after the branch push, the remote release branch remains and a rerun will refuse to overwrite it; create the PR manually after inspecting that branch. The helper has no tag-creation, tag-move, or release-publish command.
+
+### Manual publish checklist
+
+After the release PR merges and `main` CI is green:
+
+1. Verify a clean `main` at the intended merge commit, `npm test`, and `node --experimental-strip-types src/fixbrief-ai.ts --version` reporting the released version.
+2. Verify the version/date entries in `package.json`, `CHANGELOG.md`, `SECURITY.md`, and `docs/decisions.md`, and confirm that the version tag and GitHub Release do not already exist.
+3. Create an annotated `vX.Y.Z` tag on that reviewed `main` commit and push it.
+4. Move the floating `v1` tag to the same commit with a leased force-update so `@v1` users receive the release without overwriting an unexpected tag move.
+5. Create the GitHub Release from the changelog notes, then verify that the peeled `vX.Y.Z` and `v1` targets and the release's `targetCommitish` all identify the intended commit.
 
 ## Security
 
