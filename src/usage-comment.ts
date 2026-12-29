@@ -9,12 +9,25 @@
  * first opted-in quiet run creates it, later quiet runs PATCH the same comment.
  * Runs with findings never create a usage comment; the default (opt-out) leaves
  * quiet posting untouched.
+ *
+ * Failure and concurrency rules:
+ * - Every run scans PR issue comments for the marker (Actions runners are fresh
+ *   per run, so no local state is trusted). A failed scan means the existing
+ *   state is unknown: the run skips publishing rather than risk a duplicate.
+ * - Inside Actions the body embeds `<!-- fixbrief-ai-usage-run: N -->` with the
+ *   workflow run id. When the existing comment belongs to a newer run, the
+ *   update is skipped so an older run finishing late cannot overwrite newer
+ *   usage data.
+ * - A failed PATCH never falls back to POST (that could duplicate the comment);
+ *   only an HTTP 404 (the comment was deleted since the scan) leads to a fresh
+ *   POST. Concurrent first-time creators can still both POST — workflows should
+ *   serialize runs per PR with a `concurrency` group (see docs/usage.md).
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { USAGE_MARKER } from "./findings.ts";
-import { runGh, readJsonFile, writeJsonFile, type RunResult } from "./shell.ts";
+import { runGh, readJsonFile, type RunResult } from "./shell.ts";
 import { formatUsageCommentBody, type UsageSummary } from "./usage.ts";
 
 export type GhRunner = (args: string[], options?: { input?: string }) => RunResult;
@@ -32,13 +45,22 @@ interface IssueCommentRow {
   body?: string;
 }
 
+/** Prefix of the hidden run-ordering marker embedded in the usage comment body. */
+export const USAGE_RUN_MARKER_PREFIX = "<!-- fixbrief-ai-usage-run:";
+
+const USAGE_RUN_MARKER_PATTERN = /<!-- fixbrief-ai-usage-run:\s*(\d+)\s*-->/;
+
 /**
  * `gh api --paginate` output varies by gh version: older gh prints one JSON array
  * per page with no separator, newer gh merges all pages into a single array.
  * Scanning top-level arrays parses both formats (same approach as github-threads.ts).
+ * Returns the rows plus how many top-level arrays were found; a successful
+ * `gh api --paginate` listing always prints at least one array (an empty page
+ * is `[]`), so zero arrays means the output cannot be trusted.
  */
-function parseJsonArrays<T>(text: string): T[] {
+function parseJsonArrays<T>(text: string): { rows: T[]; arraysFound: number } {
   const rows: T[] = [];
+  let arraysFound = 0;
   let depth = 0, start = -1, inString = false, escaped = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
@@ -55,11 +77,12 @@ function parseJsonArrays<T>(text: string): T[] {
       if (depth === 0 && start >= 0) {
         const page = JSON.parse(text.slice(start, i + 1)) as T[];
         rows.push(...page);
+        arraysFound++;
         start = -1;
       }
     }
   }
-  return rows;
+  return { rows, arraysFound };
 }
 
 /** Find the existing usage comment by scanning PR issue comments for the marker. */
@@ -72,10 +95,33 @@ export function findUsageComment(rows: IssueCommentRow[]): { id: number; body: s
   return found;
 }
 
-function fetchUsageComment(repo: string, prNumber: string, gh: GhRunner): { id: number; body: string } | null {
+/** The run id embedded in a usage comment body, or null when absent/invalid. */
+export function usageCommentRunId(body: string): number | null {
+  const match = USAGE_RUN_MARKER_PATTERN.exec(body);
+  if (!match) return null;
+  const id = Number(match[1]);
+  return Number.isFinite(id) ? id : null;
+}
+
+export type UsageCommentScan =
+  | { status: "error" }
+  | { status: "ok"; comment: { id: number; body: string } | null };
+
+/**
+ * Scan PR issue comments for the usage marker. "error" is distinct from "no
+ * match": when the listing fails or is unparseable the existing state is
+ * unknown, and publishing anyway could duplicate an existing comment.
+ */
+function scanUsageComment(repo: string, prNumber: string, gh: GhRunner): UsageCommentScan {
   const raw = gh(["api", "--paginate", `repos/${repo}/issues/${prNumber}/comments`]);
-  if (raw.status !== 0) return null;
-  return findUsageComment(parseJsonArrays<IssueCommentRow>(raw.stdout));
+  if (raw.status !== 0) return { status: "error" };
+  try {
+    const parsed = parseJsonArrays<IssueCommentRow>(raw.stdout);
+    if (parsed.arraysFound === 0) return { status: "error" };
+    return { status: "ok", comment: findUsageComment(parsed.rows) };
+  } catch {
+    return { status: "error" };
+  }
 }
 
 interface FindingsFile {
@@ -104,12 +150,23 @@ function workflowRunUrl(): string | undefined {
   return `${server}/${repo}/actions/runs/${runId}`;
 }
 
+/** The current Actions workflow run id, or null outside Actions / when invalid. */
+function currentRunId(): number | null {
+  const raw = process.env.GITHUB_RUN_ID;
+  if (!raw) return null;
+  const id = Number(raw);
+  return Number.isFinite(id) ? id : null;
+}
+
+function isHttp404(result: RunResult): boolean {
+  return /HTTP 404/.test(result.stderr);
+}
+
 /**
  * Create or update the opt-in usage comment for a quiet synchronize run.
- * Returns true when a comment was created or updated, false on failure.
- * The comment ID is persisted to usage-comment-id so later runs can PATCH it
- * directly without re-scanning; the marker scan is the fallback when the file
- * is missing (e.g. a fresh runner).
+ * Returns false only on failure; true when the comment was created, updated,
+ * or already reflects a newer run. See the header comment for the failure and
+ * concurrency rules.
  */
 export function postUsageComment(options: UsageCommentOptions): boolean {
   const { outDir, repo, prNumber } = options;
@@ -122,10 +179,12 @@ export function postUsageComment(options: UsageCommentOptions): boolean {
     return false;
   }
 
+  const runId = currentRunId();
+  const runMarker = runId === null ? "" : `${USAGE_RUN_MARKER_PREFIX} ${runId} -->\n`;
   const reviewScope = findings.reviewScope
     ?? process.env.REVIEW_SCOPE
     ?? "Reviewed the pull request diff.";
-  const body = USAGE_MARKER + "\n" + formatUsageCommentBody({
+  const body = USAGE_MARKER + "\n" + runMarker + formatUsageCommentBody({
     summary: usage,
     provider: findings.provider ?? process.env.LLM_PROVIDER ?? "unknown",
     model: findings.model ?? process.env.LLM_MODEL ?? "unknown",
@@ -133,24 +192,31 @@ export function postUsageComment(options: UsageCommentOptions): boolean {
     workflowRunUrl: workflowRunUrl(),
   });
 
-  const idPath = join(outDir, "usage-comment-id");
-  let existingId = existsSync(idPath) ? readFileSync(idPath, "utf8").trim() : "";
-
-  // Fall back to a marker scan when no persisted ID (fresh runner, first run).
-  if (!existingId) {
-    const found = fetchUsageComment(repo, prNumber, gh);
-    if (found) existingId = String(found.id);
+  const scan = scanUsageComment(repo, prNumber, gh);
+  if (scan.status === "error") {
+    console.log("::warning::Could not list PR comments; skipping the usage comment rather than risk a duplicate.");
+    return false;
   }
 
-  if (existingId) {
-    const patched = gh([
-      "api", "--method", "PATCH", `repos/${repo}/issues/comments/${existingId}`, "-f", `body=${body}`,
-    ]);
-    if (patched.status === 0) {
-      console.log(`Updated the usage comment ${existingId}.`);
+  const existing = scan.comment;
+  if (existing) {
+    const existingRunId = usageCommentRunId(existing.body);
+    if (runId !== null && existingRunId !== null && existingRunId > runId) {
+      console.log(`Usage comment ${existing.id} already reflects a newer run (${existingRunId}); leaving it unchanged.`);
       return true;
     }
-    console.log(`::warning::Could not update usage comment ${existingId}; posting a new one instead.`);
+    const patched = gh([
+      "api", "--method", "PATCH", `repos/${repo}/issues/comments/${existing.id}`, "-f", `body=${body}`,
+    ]);
+    if (patched.status === 0) {
+      console.log(`Updated the usage comment ${existing.id}.`);
+      return true;
+    }
+    if (!isHttp404(patched)) {
+      console.log(`::warning::Could not update usage comment ${existing.id}; leaving it unchanged.`);
+      return false;
+    }
+    console.log(`Usage comment ${existing.id} was deleted since the scan; posting a new one.`);
   }
 
   const created = gh([
@@ -161,9 +227,7 @@ export function postUsageComment(options: UsageCommentOptions): boolean {
     console.log("::warning::Could not create the usage comment.");
     return false;
   }
-  const id = created.stdout.trim();
-  if (id) writeFileSync(idPath, `${id}\n`);
-  console.log(`Posted the usage comment ${id}.`);
+  console.log(`Posted the usage comment ${created.stdout.trim()}.`);
   return true;
 }
 

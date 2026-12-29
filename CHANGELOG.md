@@ -6,7 +6,7 @@ Notable changes to FixBrief AI, formatted after [Keep a Changelog](https://keepa
 
 ### Added
 
-- Opt-in usage comment for quiet synchronize runs (#30): the new `usage-comment` input (default `false`) posts or updates a single issue comment when a synchronize push produces no new findings and no checklist change, showing approximate token usage, provider/model, review scope, and a workflow run link. The comment is matched by the new stable `<!-- fixbrief-ai-usage -->` marker; the first quiet run creates it, later quiet runs update the same one. Runs with findings never create a usage comment. The local driver accepts `--usage-comment` / `USAGE_COMMENT=true` for parity.
+- Opt-in usage comment for quiet synchronize runs (#30): the new `usage-comment` input (default `false`) posts or updates a single issue comment when a synchronize push produces no new findings and no checklist change, showing approximate token usage, provider/model, review scope, and a workflow run link. The comment is matched by the new stable `<!-- fixbrief-ai-usage -->` marker; the first quiet run creates it, later quiet runs update the same one. A failed comment scan or update skips publishing rather than risking a duplicate, and the embedded `<!-- fixbrief-ai-usage-run: N -->` run id stops an older run finishing late from overwriting newer usage; workflows are advised to serialize runs per PR with a `concurrency` group against simultaneous first-time creation. Runs with findings never create a usage comment. The local driver accepts `--usage-comment` / `USAGE_COMMENT=true` for parity.
 
 ### Changed
 

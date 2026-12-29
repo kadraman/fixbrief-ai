@@ -300,5 +300,5 @@ export function formatUsageCommentBody(input: UsageCommentInput): string {
   if (input.workflowRunUrl) {
     lines.push("", `_[Workflow run](${input.workflowRunUrl})_`);
   }
-  return lines.join("\\n");
+  return lines.join("\n");
 }

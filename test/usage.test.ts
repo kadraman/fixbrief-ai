@@ -163,3 +163,19 @@ test("formatUsageCommentBody includes the cost footer when provided", () => {
   });
   assert.match(body, /Estimated cost: ~\$0\.02/);
 });
+
+test("formatUsageCommentBody joins lines with real newlines, not literal backslash-n", () => {
+  const collector = new UsageCollector();
+  add(collector, "a", "review", 1, { inputTokens: 10, outputTokens: 5, totalTokens: 15 });
+  const body = formatUsageCommentBody({
+    summary: collector.snapshot(),
+    provider: "openai",
+    model: "gpt-test",
+    reviewScope: "Reviewed the full pull request diff.",
+  });
+  assert.ok(body.includes("\n"), "body contains real line breaks");
+  assert.ok(!body.includes("\\n"), "body contains no literal backslash-n text");
+  const lines = body.split("\n");
+  assert.equal(lines[0], "No additional findings in this push.");
+  assert.ok(lines.length > 3, "body spans multiple lines");
+});
