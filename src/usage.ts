@@ -273,3 +273,32 @@ export function formatUsageFooter(summary: UsageSummary): string {
   return `_LLM usage: ${total} tokens (${input} input / ${output} output) `
     + `across ${totals.calls} call${totals.calls === 1 ? "" : "s"}${partial}._`;
 }
+
+export interface UsageCommentInput {
+  summary: UsageSummary;
+  provider: string;
+  model: string;
+  reviewScope: string;
+  workflowRunUrl?: string;
+  costFooter?: string;
+}
+
+/** Body for the opt-in usage comment posted on quiet synchronize runs. */
+export function formatUsageCommentBody(input: UsageCommentInput): string {
+  const lines: string[] = [
+    "No additional findings in this push.",
+    "",
+    formatUsageFooter(input.summary),
+    "",
+    `_Provider: ${input.provider} · Model: ${input.model}_`,
+    "",
+    `_${input.reviewScope}_`,
+  ];
+  if (input.costFooter) {
+    lines.push("", input.costFooter);
+  }
+  if (input.workflowRunUrl) {
+    lines.push("", `_[Workflow run](${input.workflowRunUrl})_`);
+  }
+  return lines.join("\\n");
+}

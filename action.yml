@@ -77,6 +77,10 @@ inputs:
     description: "'true' to skip the review while the pull request is a draft (Copilot-style); it runs when the PR is marked ready for review, which requires the workflow to trigger on the ready_for_review event. Set to 'false' to review drafts too."
     required: false
     default: "true"
+  usage-comment:
+    description: "'true' to post or update a single issue comment on quiet synchronize runs (no new findings) showing approximate token usage, provider/model, review scope, and workflow run link. Default off."
+    required: false
+    default: "false"
   github-token:
     description: "Token used to read existing review state and post reviews or comments (needs pull-requests: write)."
     required: false
@@ -215,6 +219,7 @@ runs:
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         REPO: ${{ github.repository }}
         ACTION_PATH: ${{ github.action_path }}
+        USAGE_COMMENT: ${{ inputs.usage-comment }}
       run: |
         set -euo pipefail
         node --experimental-strip-types "$ACTION_PATH/src/post-review.ts" "$RUNNER_TEMP/fixbrief-ai"

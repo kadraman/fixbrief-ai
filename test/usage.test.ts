@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  UsageCollector, formatUsageFooter, normalizeUsage, summarizeUsage,
+  UsageCollector, formatUsageCommentBody, formatUsageFooter, normalizeUsage, summarizeUsage,
   type TokenUsage, type UsageKind, type UsageStatus,
 } from "../src/usage.ts";
 
@@ -119,4 +119,47 @@ test("formatUsageFooter describes a zero-call run without inventing tokens", () 
   assert.equal(summary.totals.inputTokens, null);
   assert.equal(summary.totals.complete, true);
   assert.equal(formatUsageFooter(summary), "_LLM usage: no API calls._");
+});
+
+test("formatUsageCommentBody renders the quiet-run usage comment", () => {
+  const collector = new UsageCollector();
+  add(collector, "a", "review", 1, { inputTokens: 4000, outputTokens: 600, totalTokens: 4600 });
+  const body = formatUsageCommentBody({
+    summary: collector.snapshot(),
+    provider: "openai",
+    model: "gpt-test",
+    reviewScope: "Reviewed changes since abc1234 (incremental push), not the full pull request.",
+    workflowRunUrl: "https://github.com/owner/repo/actions/runs/123",
+  });
+  assert.match(body, /^No additional findings in this push\./);
+  assert.match(body, /~4\.6k tokens \(4\.0k input \/ 0\.6k output\) across 1 call/);
+  assert.match(body, /Provider: openai · Model: gpt-test/);
+  assert.match(body, /Reviewed changes since abc1234 \(incremental push\)/);
+  assert.match(body, /\[Workflow run\]\(https:\/\/github\.com\/owner\/repo\/actions\/runs\/123\)/);
+});
+
+test("formatUsageCommentBody omits the workflow link when not in Actions", () => {
+  const collector = new UsageCollector();
+  add(collector, "a", "review", 1, { inputTokens: 10, outputTokens: 5, totalTokens: 15 });
+  const body = formatUsageCommentBody({
+    summary: collector.snapshot(),
+    provider: "anthropic",
+    model: "claude-test",
+    reviewScope: "Reviewed the full pull request diff against origin/main.",
+  });
+  assert.ok(!body.includes("Workflow run"));
+  assert.match(body, /Provider: anthropic · Model: claude-test/);
+});
+
+test("formatUsageCommentBody includes the cost footer when provided", () => {
+  const collector = new UsageCollector();
+  add(collector, "a", "review", 1, { inputTokens: 1000, outputTokens: 500, totalTokens: 1500 });
+  const body = formatUsageCommentBody({
+    summary: collector.snapshot(),
+    provider: "openai",
+    model: "gpt-test",
+    reviewScope: "Reviewed the full pull request diff.",
+    costFooter: "_Estimated cost: ~$0.02._",
+  });
+  assert.match(body, /Estimated cost: ~\$0\.02/);
 });

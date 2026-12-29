@@ -45,6 +45,7 @@ src/                       TypeScript library, engine, and posting orchestration
   thread-dedupe.ts         match findings to existing threads and checklist items
   github-threads.ts        read existing review threads and the checklist comment
   progress.ts              legacy opt-in progress reporter for engine/local/custom runs
+  usage-comment.ts         opt-in usage comment on quiet synchronize runs (#30)
   post-review.ts           post threads, file comments, and the on-demand checklist comment
   post-flow.ts             build the overview and submit it as the review body
   action-steps.ts          the composite action's step glue (run-review, attach, publish)
