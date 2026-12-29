@@ -13,6 +13,6 @@
     "codefence": "codefence scan --staged"
   },
   "devDependencies": {
-    "codefence": "^0.2.0"
+    "codefence": "^0.3.0"
   }
 }
