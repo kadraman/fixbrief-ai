@@ -147,7 +147,10 @@ test("postUsageComment body uses real newlines, never literal backslash-n text",
       return ok();
     });
 
-    postUsageComment({ outDir: dir, repo: "owner/repo", prNumber: "5", gh });
+    // Pin the environment: inside Actions GITHUB_RUN_ID adds a run-marker line.
+    withRunId(undefined, () => {
+      postUsageComment({ outDir: dir, repo: "owner/repo", prNumber: "5", gh });
+    });
     assert.ok(postedBody.includes("\n"), "body contains real line breaks");
     assert.ok(!postedBody.includes("\\n"), "body contains no literal backslash-n text");
     const lines = postedBody.split("\n");
