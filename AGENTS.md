@@ -32,6 +32,7 @@ Review-critical summary, kept inline because the self-review LLM reads only this
 
 - If pending-review submission and fallback publishing both fail, `scripts/review-pr.ts --post` can still print a success message and return 0; the Action publish path returns 1. Do not claim this local exit-status path is fixed.
 - Fallback creation/submission and report-back paths can POST or PATCH embedded fallback checklist bodies instead of performing the normal standalone migration, including when no standalone exists. When a standalone does exist, they can target a non-canonical copy whose edits the selector ignores on the next read. Do not claim this fallback targeting/migration limitation is fixed.
+- The opt-in usage comment's run ordering is best-effort, not guaranteed: the `fixbrief-ai-usage-run` check and the comment update are not atomic, so two runs that scan before either updates can race, and simultaneous first-time runs can both create the comment. Do not claim ordering is guaranteed, and do not "fix" this with a per-PR `concurrency` group — GitHub cancels pending runs in a group when a new run queues (even with `cancel-in-progress: false`), and a canceled synchronize run's incremental range would never be reviewed.
 
 # Agent instructions
 

@@ -17,11 +17,17 @@
  * - Inside Actions the body embeds `<!-- fixbrief-ai-usage-run: N -->` with the
  *   workflow run id. When the existing comment belongs to a newer run, the
  *   update is skipped so an older run finishing late cannot overwrite newer
- *   usage data.
+ *   usage data in the usual sequential case.
  * - A failed PATCH never falls back to POST (that could duplicate the comment);
  *   only an HTTP 404 (the comment was deleted since the scan) leads to a fresh
- *   POST. Concurrent first-time creators can still both POST — workflows should
- *   serialize runs per PR with a `concurrency` group (see docs/usage.md).
+ *   POST.
+ * - Ordering is best-effort, not guaranteed: the run-id check and the PATCH are
+ *   not atomic (the GitHub API has no conditional update), so two runs that scan
+ *   before either updates can still race, and simultaneous first-time runs can
+ *   both create the comment. A per-PR `concurrency` group is NOT the remedy:
+ *   GitHub cancels pending runs in a group when a new run queues (even with
+ *   cancel-in-progress: false), and a canceled synchronize run's incremental
+ *   range would never be reviewed. See docs/usage.md and AGENTS.md.
  */
 
 import { existsSync } from "node:fs";
