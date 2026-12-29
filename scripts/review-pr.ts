@@ -16,6 +16,7 @@
  *   --model NAME          model name           (overrides LLM_MODEL)
  *   --base-url URL        API root             (overrides LLM_BASE_URL)
  *   --pricing JSON|PATH   pricing JSON, @file, or file path (overrides PRICING)
+ *   --usage-comment       post/update a usage comment on quiet runs (overrides USAGE_COMMENT)
  *   -h, --help            show this help
  *
  * Configuration comes from environment variables or a .env file next to this
@@ -54,6 +55,7 @@ Options:
   --model NAME          model name           (overrides LLM_MODEL)
   --base-url URL        API root             (overrides LLM_BASE_URL)
   --pricing JSON|PATH   pricing JSON, @file, or file path (overrides PRICING)
+  --usage-comment       post/update a usage comment on quiet runs (overrides USAGE_COMMENT)
   -h, --help            show this help
 
 Configuration comes from environment variables or a .env file next to this
@@ -102,6 +104,7 @@ export function parseArgs(argv: string[]): CliOptions {
       case "--model": process.env.LLM_MODEL = value(); break;
       case "--base-url": process.env.LLM_BASE_URL = value(); break;
       case "--pricing": process.env.PRICING = value(); break;
+      case "--usage-comment": process.env.USAGE_COMMENT = "true"; break;
       case "-h":
       case "--help":
         console.log(USAGE);

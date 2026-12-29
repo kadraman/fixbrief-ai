@@ -52,3 +52,5 @@ jobs:
           # categories: security,compliance,quality
           # Optional: review draft PRs too (default true skips them until ready for review).
           # skip-drafts: false
+          # Optional: post/update a usage comment on quiet synchronize runs (default false).
+          # usage-comment: true

@@ -23,6 +23,7 @@ import {
 import { absorb, fallback, overview, plan } from "./post-plan.ts";
 import { postFallbackComment } from "./post-flow.ts";
 import { appendOutput, readJsonFile, runGh, SilentExit, writeJsonFile } from "./shell.ts";
+import { postUsageComment, usageCommentEnabled } from "./usage-comment.ts";
 
 export interface PostReviewOptions {
   outDir: string;
@@ -234,6 +235,9 @@ export function postReview(options: PostReviewOptions): PostResult {
   const quietSkip = quiet && prAction === "synchronize";
   if (quietSkip) {
     console.log("Nothing new to post on this push; leaving the earlier review in place.");
+    if (usageCommentEnabled()) {
+      postUsageComment({ outDir, repo, prNumber });
+    }
   } else {
     writeFileSync(join(outDir, "file-posted.json"), "[]\n");
     if (lineCount !== 0) {
