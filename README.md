@@ -9,7 +9,7 @@ AI-powered pull request review for GitHub — review the findings yourself, or h
 - **Cumulative summary in the review body (Copilot-style):** each review's body carries the overview — every unresolved thread sorted by severity, what resolved since the last review, and the fix-brief link — with inline threads attached. Reviews are append-only, so earlier rounds remain as history; quiet synchronize runs leave the earlier review unchanged. Findings that can't be attached to a thread share one editable checklist comment linked from the review body.
 - **Structured findings:** the model returns canonical findings with allowlistable categories, rendered as an overview, inline comments, and suggestions.
 - **Any provider:** two protocols cover nearly everything: `openai` (OpenAI-compatible) and `anthropic`.
-- **Fix brief:** creates a `fix-brief.md` listing each actionable finding with file, problem, suggested fix, and a "done when" check, plus rules telling the assistant to verify findings before changing anything.
+- **Fix brief:** creates a `fix-brief.md` listing each actionable finding with file, problem, suggested fix, and a "done when" check, plus rules telling the assistant to verify findings before changing anything. See [Using the fix brief](docs/fix-brief.md).
 - **TypeScript runtime:** the pipeline runs on Node.js 22.6+ with no third-party packages and no build step.
 
 Full behavior and configuration reference: [docs/usage.md](docs/usage.md).
@@ -61,6 +61,7 @@ The diff is sent to your LLM provider, and untrusted PR code must never run with
 ## Documentation
 
 - [User guide](docs/usage.md) — local driver, every input, provider examples, categories, fix brief, large diffs, posting behavior, security notes, troubleshooting
+- [Fix brief guide](docs/fix-brief.md) — using `fix-brief.md` end to end: gates, download, assistant hand-off, report-back, troubleshooting (sample: [examples/fix-brief.md](examples/fix-brief.md))
 - [Docs index](docs/README.md) — every document and its audience
 - [Architecture](docs/architecture.md) — pipeline and repository layout for contributors
 - [Example workflow](examples/fixbrief-ai.yml)

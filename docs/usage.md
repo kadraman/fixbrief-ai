@@ -191,13 +191,9 @@ with:
 
 ## Using the fix brief
 
-Action review bodies link to the uploaded `fix-brief.md` artifact (kept 14 days), while local `--post` reviews link to a secret gist; both include a short how-to. Download it, check out the PR branch, and give it to your assistant. For example, with Claude Code:
+Action review bodies link to the uploaded `fix-brief.md` artifact (kept 14 days), while local `--post` reviews link to a secret gist; local runs without `--post` write `./fixbrief-ai-out/pr-<number>/fix-brief.md`. Download it, check out the PR branch, and give it to your assistant — for example `claude -p "$(cat fix-brief.md)"`, or paste/attach it in Copilot, Cursor, or a chat session. The brief tells the assistant to verify each finding first, keep changes minimal, run the tests, and **report back on the pull request for every finding** via the `gh` commands in its Report back section. The findings come from an LLM reading diffs in separate batches, so **read the brief before running it** and review the resulting changes like any other PR.
 
-```bash
-claude -p "$(cat fix-brief.md)"
-```
-
-or paste/attach it in Copilot, Cursor, or a chat session. The brief tells the assistant to verify each finding first, keep changes minimal, run the tests, and **report back on the pull request for every finding** (what it fixed, or why it skipped it). Each finding that could be attached to the diff has a review thread, and the brief includes one `gh` reply command for that thread. The command does nothing if that reply was already posted. Findings that could not be attached share **one** editable checklist comment (linked from the review body), which the brief updates in place. On older PRs, embedded checklist copies never outrank an existing standalone; when none exists, the selected unified snapshot is the migration input. The assistant is told not to open any other pull request comment. The findings come from an LLM reading diffs in separate batches, so **read the brief before running it** and review the resulting changes like any other PR.
+Full walkthrough — confidence gates, where the brief lands, report-back mechanics, and troubleshooting: [Using the fix brief](fix-brief.md). Annotated sample: [examples/fix-brief.md](../examples/fix-brief.md).
 
 ### Checklist authority and migration
 
