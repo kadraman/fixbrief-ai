@@ -1,8 +1,10 @@
 # Changelog
 
-Notable changes to FixBrief AI, formatted after [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are tagged in git (`v1.0.0` – `v1.3.0`, plus a floating `v1` tag); dates are the tagged commit dates.
+Notable changes to FixBrief AI, formatted after [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are tagged in git (`v1.0.0` – `v1.4.0`, plus a floating `v1` tag); dates are the tagged commit dates.
 
 ## [Unreleased]
+
+## [v1.4.0] - 2026-12-30
 
 ### Added
 
